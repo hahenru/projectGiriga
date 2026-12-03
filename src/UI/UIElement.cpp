@@ -111,28 +111,7 @@ void UIElement::update(float dt) {
     onUpdate(dt);
 }
 
-void UIElement::setScriptUpdate(LuaRef callback) {
-    m_scriptUpdate = std::move(callback);
-}
-
-void UIElement::onUpdate(float dt) {
-    if (m_scriptUpdate.isValid()) {
-        lua_State* L = m_scriptUpdate.getState();
-        // 修正：記錄進入前的棧深，保證高頻調用時絕對棧平衡
-        int top = lua_gettop(L);
-
-        m_scriptUpdate.push();
-        lua_pushlightuserdata(L, this);
-        lua_pushnumber(L, static_cast<lua_Number>(dt));
-
-        if (lua_pcall(L, 2, 0, 0) != LUA_OK) {
-            const char* err = lua_tostring(L, -1);
-            std::cerr << "[Lua Script Error in Update] " << (err ? err : "Unknown") << "\n";
-        }
-        // 無論腳本成功或拋出錯誤，強制將棧指標恢復至原點
-        lua_settop(L, top);
-    }
-}
+void UIElement::onUpdate(float /*dt*/) {}
 
 // 核心快取計算：只在需要時更新，且相容原本的 getLocalX()
 void UIElement::updateGlobalTransform() const {

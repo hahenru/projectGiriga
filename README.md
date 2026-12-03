@@ -8,11 +8,7 @@
 
 我將按常理為您提供一個視窗和一些場景，但目前仍然沒有場景編輯器供您使用。
 
-此外，我們使用的腳本語言並非常見的 C# 或是 JavaScript。是的，我很抱歉，這兩個語言對我來說太複雜了。
-
-*（笑點解析：你使用的可是全世界最複雜的語言 C++ 來作為引擎的基礎語言，外加 Lua 來寫腳本。）*
-
-我本可以選擇Ruby和Python這兩種漂亮的語言的，可惜我學不來。
+本專案全程使用純現代 C++（C++23）開發，已完全移除內嵌腳本引擎依賴。
 
 ---
 
@@ -25,9 +21,8 @@
   - 具備文字超界自適應縮放、動態字型貼圖烘焙（FreeType）。
   - 視窗拖曳具備邊界限制約束，畫面放大縮小自動校正防跑版。
   - 內建除錯 Console
-- **熱插拔腳本架構**：
-  - 啟動時自動掃描並常駐 `./assets/sysScripts/` 下的所有 Lua 系統腳本。
-  - 原生 C++ 場景（`Scene`）架構。
+- **多場景架構**：
+  - 原生 C++ 場景（`Scene`）與多場景並行管理架構（`SceneManager` + `SceneClock`）。
 - **音訊系統**
   - 現在可以載入音訊了，遊戲可能還做不太到，但是做出一個撥放器已經綽綽有餘了
   - 原生支援多軌音訊介面(在linux下)
@@ -112,7 +107,6 @@ make help
 | **glslc** | 隨 Vulkan SDK / shaderc | 將 GLSL 450 著色器編譯為 `.spv` 二進位檔（建置期 CLI 工具） | 建置期執行 |
 | **GLFW** | 3.4+ | 視窗建立、輸入事件監聽與 `VkSurfaceKHR` 橋接 | `-lglfw` / `-lglfw3` |
 | **FreeType 2** | 2.13+ | 向量字型載入與動態點陣圖烘焙 | `pkg-config --libs freetype2` / `-lfreetype` |
-| **Lua** | 5.5.1 | 腳本引擎與 In-Game REPL 執行環境 | `-llua` |
 | **ENet** | After 1.3.18 Commit 5a9c537 | 低延遲遊戲網路庫 | `-lenet` (Win: `-lenet -lws2_32`) |
 | **miniz** | 3.0+ | `.gpk` 資源封包壓縮與解壓縮庫 | `pkg-config --libs miniz` / `-lminiz` |
 | **ALSA** *(Linux 專用)* | 最新版 | 底層音訊後端支援 | `-lasound` |

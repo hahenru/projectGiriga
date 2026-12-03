@@ -23,9 +23,6 @@ public:
     void playSFX(const std::string& filePath);
 
 private:
-    void registerScriptBindings();
-    void unregisterScriptBindings();
-
     EventBus& m_eventBus;
     ma_engine m_engine;
     ma_sound m_bgm;

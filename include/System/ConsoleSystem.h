@@ -1,48 +1,29 @@
 #ifndef GIRIGARA_SYSTEM_CONSOLE_SYSTEM_H
 #define GIRIGARA_SYSTEM_CONSOLE_SYSTEM_H
 
+#include <functional>
 #include <string>
+#include <unordered_map>
 #include <vector>
 #include <System/LoggerSystem.h>
 
-class ScriptEngine;
-
 class ConsoleSystem {
 public:
-    explicit ConsoleSystem(LoggerSystem& logger)
-    : m_logger(logger) {}
+    using CommandHandler = std::function<void(const std::vector<std::string>& args)>;
 
-    void setScriptEngine(ScriptEngine* engine) {
-        m_scriptEngine = engine;
-    }
+    explicit ConsoleSystem(LoggerSystem& logger);
 
-    void executeCommand(const std::string& cmd) {
-        if (cmd.empty()) return;
-
-        m_logger.log("> " + cmd);
-        m_commandHistory.push_back(cmd);
-
-        if (cmd == "clear") {
-            m_logger.clear();
-            return;
-        }
-
-        if (m_scriptEngine) {
-            executeLua(cmd);
-        } else {
-            m_logger.error("ScriptEngine 未連結，無法執行指令");
-        }
-    }
+    void registerCommand(const std::string& name, CommandHandler handler);
+    void unregisterCommand(const std::string& name);
+    void executeCommand(const std::string& cmd);
 
     LoggerSystem& getLogger() { return m_logger; }
     const std::vector<std::string>& getHistory() const { return m_commandHistory; }
 
 private:
-    void executeLua(const std::string& code);
-
     LoggerSystem& m_logger;
-    ScriptEngine* m_scriptEngine{nullptr};
     std::vector<std::string> m_commandHistory;
+    std::unordered_map<std::string, CommandHandler> m_commands;
 };
 
 #endif // GIRIGARA_SYSTEM_CONSOLE_SYSTEM_H

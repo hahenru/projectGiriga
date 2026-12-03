@@ -3,7 +3,6 @@
 #include <Resource/IResourceManager.h>
 #include <Resource/FontResource.h>
 #include <Resource/AudioResource.h>
-#include <Resource/ScriptResource.h>
 #include <Resource/ImageResource.h>
 #include <Resource/GpkArchive.h>
 #include <unordered_map>
@@ -27,11 +26,6 @@ public:
     AudioResource& loadAudio(const std::string& name, const std::vector<std::string>& candidates);
     AudioResource& loadAudio(const std::string& name, const std::string& path);
     AudioResource& getAudio(const std::string& name);
-
-    // --- Script ---
-    ScriptResource& loadScript(const std::string& name, const std::vector<std::string>& candidates);
-    ScriptResource& loadScript(const std::string& name, const std::string& path);
-    ScriptResource& getScript(const std::string& name);
 
     // --- Texture ---
     ImageResource& loadImage(const std::string& name, const std::vector<std::string>& candidates, bool flipVertically = true);

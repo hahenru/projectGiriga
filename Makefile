@@ -27,8 +27,6 @@ COMMON_SRC = \
 	src/System/FileSystem.cpp \
 	src/Scene/Scene.cpp \
 	src/Scene/SceneManager.cpp \
-	src/Script/ScriptEngine.cpp \
-	src/Resource/ScriptResource.cpp \
 	src/Resource/GpkArchive.cpp \
 	src/Girigara.cpp \
 	src/main.cpp
@@ -141,8 +139,8 @@ CC  = gcc
 CXXFLAGS = -g -std=c++23 -MMD -MP -fPIE -I./include $(shell pkg-config --cflags freetype2 miniz vulkan 2>/dev/null)
 CFLAGS   = -g -MMD -MP -fPIE -I./include
 
-LINUX_LDFLAGS        = -lglfw -lvulkan -lvk-bootstrap -ldl -llua -lpthread -lasound -lm -lenet $(shell pkg-config --libs freetype2 miniz 2>/dev/null)
-LINUX_SERVER_LDFLAGS = -ldl -llua -lpthread -lm -lenet $(shell pkg-config --libs miniz 2>/dev/null)
+LINUX_LDFLAGS        = -lglfw -lvulkan -lvk-bootstrap -ldl -lpthread -lasound -lm -lenet $(shell pkg-config --libs freetype2 miniz 2>/dev/null)
+LINUX_SERVER_LDFLAGS = -ldl -lpthread -lm -lenet $(shell pkg-config --libs miniz 2>/dev/null)
 
 # ==========================================
 # [2] MinGW-w64 Windows 交叉編譯設定 (Linux 端執行)
@@ -158,11 +156,11 @@ WIN_CROSS_CFLAGS   = -O2 -MMD -MP -I./include
 WIN_CROSS_COMMON_LIBS = -L$(WIN_CROSS_PREFIX)/lib -static-libgcc -static-libstdc++ -static
 
 WIN_CROSS_LDFLAGS = -mwindows -Wl,--subsystem,windows $(WIN_CROSS_COMMON_LIBS) \
-                    -lglfw3 -Wl,-Bdynamic -lvulkan-1 -Wl,-Bstatic -lvk-bootstrap -llua -lole32 -lfreetype -lpng -lminiz -lz -lbz2 \
+                    -lglfw3 -Wl,-Bdynamic -lvulkan-1 -Wl,-Bstatic -lvk-bootstrap -lole32 -lfreetype -lpng -lminiz -lz -lbz2 \
                     -lgdi32 -limm32 -lpthread -lenet -lws2_32 -lwinmm
 
 WIN_CROSS_SERVER_LDFLAGS = $(WIN_CROSS_COMMON_LIBS) \
-                           -llua -lpthread -lenet -lws2_32 -lwinmm -lminiz -lz
+                           -lpthread -lenet -lws2_32 -lwinmm -lminiz -lz
 
 # ==========================================
 # [3] 原生 Windows (MinGW-w64) 編譯設定 (Windows 端執行)
@@ -174,10 +172,10 @@ WIN_NAT_CXXFLAGS = -g -std=c++23 -MMD -MP -I./include -I"$(VULKAN_SDK)/Include" 
 WIN_NAT_CFLAGS   = -g -MMD -MP -I./include
 
 WIN_NAT_LDFLAGS = -mwindows -Wl,--subsystem,windows -L"$(VULKAN_SDK)/Lib" -L"$(VULKAN_SDK)/Lib" \
-                  -lglfw3 -lvulkan-1 -lvk-bootstrap -llua -lfreetype -lgdi32 -lpthread -lole32 \
+                  -lglfw3 -lvulkan-1 -lvk-bootstrap -lfreetype -lgdi32 -lpthread -lole32 \
                   -lenet -lws2_32 -lwinmm -lminiz
 
-WIN_NAT_SERVER_LDFLAGS = -llua -lpthread -lenet -lws2_32 -lwinmm -lminiz
+WIN_NAT_SERVER_LDFLAGS = -lpthread -lenet -lws2_32 -lwinmm -lminiz
 
 # ==========================================
 # 目標檔 (.o) 與依賴檔 (.d) 路徑映射
@@ -427,9 +425,6 @@ tree:
 map:
 	$(PYTHON) genProjectMap.py
 
-stub:
-	$(PYTHON) lua_binding_tool.py
-
 # ==========================================
 # 說明文件 (跨平台 Linux / Windows CMD 相容)
 # ==========================================
@@ -514,4 +509,4 @@ endif
         win64-all win64 win64-client win64-server win64-engine copy_assets_win_cross package_win_cross \
         win64-native-all win64-native win64-native-client win64-native-server win64-native-engine \
         copy_assets_win_nat package_win_nat \
-        rpm flatpak flatpak-install clean tree map help stub
+        rpm flatpak flatpak-install clean tree map help

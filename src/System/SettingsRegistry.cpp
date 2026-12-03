@@ -1,103 +1,14 @@
 #include <System/SettingsRegistry.h>
 #include <UI/UIButton.h>
 
-extern "C" {
-    #include <lua.h>
-    #include <lauxlib.h>
-}
-
-namespace {
-    constexpr const char* SETTINGS_REGISTRY_KEY = "GIRIGARA_SETTINGS_INSTANCE";
-
-    SettingsRegistry* getSettingsFromLua(lua_State* L) {
-        lua_pushstring(L, SETTINGS_REGISTRY_KEY);
-        lua_gettable(L, LUA_REGISTRYINDEX);
-        auto* settings = static_cast<SettingsRegistry*>(lua_touserdata(L, -1));
-        lua_pop(L, 1);
-        return settings;
-    }
-
-    SettingValue parseSettingValueFromLua(lua_State* L, int idx) {
-        if (lua_isboolean(L, idx)) {
-            return (lua_toboolean(L, idx) != 0);
-        } else if (lua_isinteger(L, idx)) {
-            return static_cast<int>(lua_tointeger(L, idx));
-        } else if (lua_isnumber(L, idx)) {
-            return static_cast<float>(lua_tonumber(L, idx));
-        } else if (lua_isstring(L, idx)) {
-            return std::string(lua_tostring(L, idx));
-        }
-        return false;
-    }
-
-    // @luaFunc ChangeSettingByName(path: string, value: boolean|integer|number|string) -> boolean
-    int lua_ChangeSettingByName(lua_State* L) {
-        SettingsRegistry* settings = getSettingsFromLua(L);
-        if (!settings) return 0;
-
-        const char* path = luaL_checkstring(L, 1);
-        SettingValue val = parseSettingValueFromLua(L, 2);
-
-        bool success = settings->setByName(path, val, true);
-        lua_pushboolean(L, success ? 1 : 0);
-        return 1;
-    }
-
-    // @luaFunc ChangeSettingByUUID(uuid: integer, value: boolean|integer|number|string) -> boolean
-    int lua_ChangeSettingByUUID(lua_State* L) {
-        SettingsRegistry* settings = getSettingsFromLua(L);
-        if (!settings) return 0;
-
-        uint64_t uuid = static_cast<uint64_t>(luaL_checkinteger(L, 1));
-        SettingValue val = parseSettingValueFromLua(L, 2);
-
-        bool success = settings->setByUUID(uuid, val, true);
-        lua_pushboolean(L, success ? 1 : 0);
-        return 1;
-    }
-
-    // @luaFunc SetSettingEnabled(uuid: integer, enabled: boolean)
-    int lua_SetSettingEnabled(lua_State* L) {
-        SettingsRegistry* settings = getSettingsFromLua(L);
-        if (!settings) return 0;
-
-        uint64_t uuid = static_cast<uint64_t>(luaL_checkinteger(L, 1));
-        bool enabled = (lua_toboolean(L, 2) != 0);
-
-        settings->setEnabled(uuid, enabled);
-        return 0;
-    }
-}
-
 SettingsRegistry::SettingsRegistry(EventBus& eventBus, LoggerSystem& logger)
 : m_eventBus(eventBus),
 m_logger(logger) {
-    registerScriptBindings();
     bindEvents();
 }
 
 SettingsRegistry::~SettingsRegistry() {
     m_eventBus.unsubscribeByOwner(getID());
-    unregisterScriptBindings();
-}
-
-void SettingsRegistry::registerScriptBindings() {
-    m_eventBus.publish(RegisterScriptBindingEvent{
-        getID(),
-        SETTINGS_REGISTRY_KEY,
-        this,
-        {
-            { "ChangeSettingByName", lua_ChangeSettingByName },
-            { "ChangeSettingByUUID", lua_ChangeSettingByUUID },
-            { "SetSettingEnabled",   lua_SetSettingEnabled }
-        }
-    });
-}
-
-void SettingsRegistry::unregisterScriptBindings() {
-    m_eventBus.publish(UnregisterScriptBindingEvent{
-        getID()
-    });
 }
 
 void SettingsRegistry::bindEvents() {

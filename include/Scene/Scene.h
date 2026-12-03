@@ -12,7 +12,7 @@ class SceneManager;
 class UIContainer;
 
 enum class SceneExecutionMode {
-    MainThread,         // 在主迴圈執行（適合依賴主執行緒全域 Lua 狀態或 UI 互動的場景）
+    MainThread,         // 在主迴圈執行（適合依賴主執行緒或 UI 互動的場景）
     ThreadPoolTask,     // 丟入 ThreadPool 並行步進（適合多數副本、野外地圖）
     DedicatedThread     // 分配專屬 std::jthread 獨立固定時鐘步進（適合大型主世界地圖）
 };

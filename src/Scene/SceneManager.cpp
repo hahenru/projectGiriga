@@ -162,7 +162,7 @@ void SceneManager::update(float rawDt) {
         }
     }
 
-    // 4. 同時在主執行緒推進 MainThread 場景（如 LuaScene / 主選單）
+    // 4. 同時在主執行緒推進 MainThread 場景（如主選單 / UI 互動場景）
     for (SceneSlot* slot : mainThreadSlots) {
         stepSlot(*slot, rawDt);
     }

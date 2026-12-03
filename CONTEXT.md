@@ -14,11 +14,11 @@
 - **資料與邏輯分離**：資料結構（如設定表、UI 屬性表 `UIPropMap`、事件結構體）與業務邏輯處理分離，避免把狀態與複雜邏輯混寫在單一巨型類別中。
 - **現代 C++23 與 RAII**：
   - 使用 **C++23 或以上標準**（`-std=c++23`）。
-  - **少用裸指標**（僅在非擁有權的觀察者或 C API / Lua `lightuserdata` 邊界使用），資源與生命週期一律使用 RAII（`std::unique_ptr`、`std::shared_ptr`、自訂 RAII Guard 如 `GlfwContext` / `VulkanContext` / `VulkanTexture` / `VulkanRenderTarget` / `ENetContext`）。
-- **專案目錄絕不放第三方依賴**：`include/` 與 `src/` 僅存放專案自身程式碼，所有第三方函式庫（Vulkan SDK、VMA、vk-bootstrap、GLM、GLFW、FreeType2、miniaudio、miniz、ENet、Lua 等）皆由系統套件或外部 sysroot（如 `/usr/local` 或 `C:\Users\Hartitska\sysRoot`）提供。
+  - **少用裸指標**（僅在非擁有權的觀察者或 C API 邊界使用），資源與生命週期一律使用 RAII（`std::unique_ptr`、`std::shared_ptr`、自訂 RAII Guard 如 `GlfwContext` / `VulkanContext` / `VulkanTexture` / `VulkanRenderTarget` / `ENetContext`）。
+- **專案目錄絕不放第三方依賴**：`include/` 與 `src/` 僅存放專案自身程式碼，所有第三方函式庫（Vulkan SDK、VMA、vk-bootstrap、GLM、GLFW、FreeType2、miniaudio、miniz、ENet 等）皆由系統套件或外部 sysroot（如 `/usr/local` 或 `C:\Users\Hartitska\sysRoot`）提供。
 
 ## 2. 技術棧與建置規範
-- **語言與腳本**：C++23 + 原生 Lua 5.x C API（不使用 sol2 / LuaBridge 等第三方 C++ 綁定庫）。
+- **語言**：純 C++23（已全面移除 Lua 腳本系統與依賴）。
 - **圖形與渲染架構（純 Vulkan 1.3，已完全移除 OpenGL / GLAD）**：
   - **核心層**：`GlfwContext`（`GLFW_NO_API`）+ `VulkanContext`（透過 `vk-bootstrap` 初始化 Vulkan 1.3，啟用 `dynamicRendering` 與 `synchronization2`，採 `defer_surface_initialization()` 支援多視窗，Present Queue 共用 Graphics Queue）+ **VMA**（`vk_mem_alloc.h`）管理顯存緩衝區與貼圖。
   - **數學庫**：**GLM**（強制定義 `GLM_FORCE_RADIANS` 與 `GLM_FORCE_DEPTH_ZERO_TO_ONE`，對齊 Vulkan 左上原點與 `[0, 1]` 深度範圍）。
@@ -34,15 +34,11 @@
 - **開發與發版環境**：Fedora Linux (KDE Plasma on Wayland, HiDPI) 與 Windows 原生 MinGW-w64，支援 Linux 端交叉編譯 Windows 版與 Flatpak (`com.hahenru.girigara`) / RPM 打包。
 - **專案架構設計** : 絕不使用 ECS 架構，盡可能使用傳統 OOP。
 
-## 3. 現有核心系統與已暴露的 Lua API
-- **Lua 綁定機制**：子系統建構時發布 `RegisterScriptBindingEvent`（存入 `LUA_REGISTRYINDEX` 並註冊全域 `lua_CFunction`），解構時發布 `UnregisterScriptBindingEvent`；`LuaRef` 已封裝 `lua_State*`，無參數呼叫直接 `ref.push()`。
+## 3. 現有核心系統
 - **UI 系統 (`UIManager` + `UIFactory`)**：
   - 支援像素與百分比定位（`xPercent`, `yPercent`, `wPercent`, `hPercent`）以適應 HiDPI 與視窗縮放。
   - 內建元件：`Panel`、`Text`（UTF-8/UTF-32 轉碼）、`Button`（含冷卻與鎖定狀態）、`InputField`、`Window`（可拖曳獨立視口容器）、`Viewport`（`UIViewport` 離屏渲染畫布）、`VerticalLayout`、`HorizontalLayout`、`SlantedLayout`、`ScrollView`、`UIConsole`（動態氣泡 `console_bg.frag.spv`）、`UISettingsMenu`（由 `SettingsRegistry` 驅動）。
-  - 已註冊 Lua API：`CreateUI`、`FindUI`、`GetUIByUUID`、`BindUIUpdate`、`UI_OnClick`、`UI_GetText`、`UI_SetText`、`UI_SetPosition`、`SetPositionPercent`、`UI_SetVisible`、`UI_SetButtonLocked`、`UI_SetFontSize`、`UI_GetScreenSize`。
-- **更多詳細 Lua 綁定函數**
-  - 上述並沒有完整陳述全部的可用函數，必要時候應該詢問使用 `make stub` 生成一個 Lua API Map。
-  - 如果可以，盡可能引導將 Binder 函數寫到 `ModuleNameBinder.cpp`，並存放在 `./src/Binder/` 底下。
+- **Console 指令系統 (`ConsoleSystem`)**：純 C++ 指令註冊表（`registerCommand` / `unregisterCommand`，內建 `clear` 與 `help`）。
 
 ## 4. 協作輸出規範
 - 修改既有檔案時請直接提供精準的局部修改區塊或完整函式，避免每次貼出整份數百行無關程式碼，並嚴格對齊上述架構與命名風格。

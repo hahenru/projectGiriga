@@ -11,12 +11,10 @@ BuildRequires:  make
 BuildRequires:  pkgconfig(freetype2)
 BuildRequires:  glfw-devel
 BuildRequires:  libGL-devel
-BuildRequires:  lua-devel
 BuildRequires:  alsa-lib-devel
 
 # 執行期動態依賴 (可由 rpmbuild 自動分析，或明確標記)
 Requires:       glfw
-Requires:       lua
 Requires:       freetype
 Requires:       alsa-lib
 
@@ -25,7 +23,7 @@ ProjectGirigara is a low-performance 2D game engine and GUI toolkit
 written in C++23, leveraging OpenGL 4.3+ for modern graphics rendering.
 
 Key Features:
-- Lua script-driven UI system with live bindings
+- Pure C++23 UI system
 - Comprehensive event dispatching and pass-through mechanisms
 - High-latency in-game console supporting UTF-8 and UTF-32 CJK fonts
 - Complete RAII lifecycle management and modular system architecture

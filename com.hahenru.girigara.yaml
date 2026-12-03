@@ -19,21 +19,7 @@ finish-args:
   - --filesystem=home
 
 modules:
-  # 1. 建置 Lua
-  - name: lua
-    buildsystem: autotools
-    no-autogen: true
-    sources:
-      - type: archive
-        url: https://www.lua.org/ftp/lua-5.5.1.tar.gz
-        sha256: 1c4b4068d67061f2a2231ad2b5422e77acea1487ea9890f6320af614f4373dce
-    make-install-args:
-      - INSTALL_TOP=/app
-    build-commands:
-      - make linux-readline MYCFLAGS="-fPIC"
-      - make install INSTALL_TOP=/app
-
-  # 2. 編譯 GLFW 3.5.1
+  # 1. 編譯 GLFW 3.5.1
   - name: glfw
     buildsystem: cmake-ninja
     config-opts:
@@ -101,7 +87,7 @@ modules:
   - name: projectGIRIGARA
     buildsystem: simple
     build-commands:
-      - make -j${FLATPAK_BUILDER_N_JOBS} linux TARGET=build/linux/projectGIRIGARA CXXFLAGS="-g -std=c++23 -MMD -MP -I./include -I/app/include $(pkg-config --cflags freetype2)" LDFLAGS="-L/app/lib -L/app/lib64 -L/app/lib/x86_64-linux-gnu -lglfw -lGL -ldl -llua -lpthread -lasound -lm -lenet -lminiz $(pkg-config --libs freetype2)"
+      - make -j${FLATPAK_BUILDER_N_JOBS} linux TARGET=build/linux/projectGIRIGARA CXXFLAGS="-g -std=c++23 -MMD -MP -I./include -I/app/include $(pkg-config --cflags freetype2)" LDFLAGS="-L/app/lib -L/app/lib64 -L/app/lib/x86_64-linux-gnu -lglfw -lGL -ldl -lpthread -lasound -lm -lenet -lminiz $(pkg-config --libs freetype2)"
 
       - install -d /app/bin
       - install -d /app/share/com.hahenru.girigara

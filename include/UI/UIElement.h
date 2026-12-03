@@ -3,7 +3,6 @@
 
 #include <Core/Depersonalization.h>
 #include <Core/Identifiable.h>
-#include <Script/LuaRef.h>
 #include <UI/UIRegistry.h>
 #include <string>
 
@@ -37,7 +36,6 @@ public:
     }
 
     virtual void update(float dt);
-    void setScriptUpdate(LuaRef callback);
 
     virtual void setVisible(bool visible);
     bool isVisible() const { return m_visible; }
@@ -114,8 +112,6 @@ protected:
 
     bool m_visible = true;
     bool m_isFocused = false;
-
-    LuaRef m_scriptUpdate;
 };
 
 #endif // GIRIGARA_UI_UI_ELEMENT_H

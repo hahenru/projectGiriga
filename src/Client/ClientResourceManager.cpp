@@ -102,65 +102,6 @@ AudioResource& ClientResourceManager::getAudio(const std::string& name) {
     return get<AudioResource>(name);
 }
 
-// --- Script 載入實作 ---
-ScriptResource& ClientResourceManager::loadScript(const std::string& name, const std::vector<std::string>& candidates) {
-    auto& map = m_registry[std::type_index(typeid(ScriptResource))];
-    auto it = map.find(name);
-    if (it != map.end()) {
-        return *static_cast<ScriptResource*>(it->second.get());
-    }
-
-    auto tryLoadFromArchive = [&]() -> std::unique_ptr<ScriptResource> {
-        std::vector<uint8_t> bytes;
-        if (extractFromArchives(name, bytes)) {
-            return std::make_unique<ScriptResource>(name, std::string(bytes.begin(), bytes.end()));
-        }
-        for (const auto& candidate : candidates) {
-            if (extractFromArchives(candidate, bytes)) {
-                return std::make_unique<ScriptResource>(candidate, std::string(bytes.begin(), bytes.end()));
-            }
-        }
-        return nullptr;
-    };
-
-    std::unique_ptr<ScriptResource> script;
-    if (m_preferArchive) {
-        script = tryLoadFromArchive();
-    }
-
-    if (!script) {
-        std::string path = resolvePath(candidates);
-        if (!path.empty()) {
-            std::ifstream file(path);
-            if (file.is_open()) {
-                std::stringstream buf;
-                buf << file.rdbuf();
-                script = std::make_unique<ScriptResource>(path, buf.str());
-            }
-        }
-    }
-
-    if (!script && !m_preferArchive) {
-        script = tryLoadFromArchive();
-    }
-
-    if (!script) {
-        throw std::runtime_error("[ClientResourceManager] Script not found on disk or archive: " + name);
-    }
-
-    auto* raw = script.get();
-    map.emplace(name, std::move(script));
-    return *raw;
-}
-
-ScriptResource& ClientResourceManager::loadScript(const std::string& name, const std::string& path) {
-    return loadScript(name, std::vector<std::string>{path});
-}
-
-ScriptResource& ClientResourceManager::getScript(const std::string& name) {
-    return get<ScriptResource>(name);
-}
-
 // --- Texture 載入實作 ---
 ImageResource& ClientResourceManager::loadImage(const std::string& name, const std::vector<std::string>& candidates, bool flipVertically) {
     auto& map = m_registry[std::type_index(typeid(ImageResource))];

@@ -33,9 +33,6 @@ public:
     void clearDirty() { m_dirty = false; }
 
 private:
-    void registerScriptBindings();
-    void unregisterScriptBindings();
-
     EventBus& m_eventBus;
     std::deque<std::string> m_logs;
     std::size_t m_maxHistoryLines;

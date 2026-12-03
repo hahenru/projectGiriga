@@ -1,31 +1,51 @@
 #include <System/ConsoleSystem.h>
-#include <Script/ScriptEngine.h>
+#include <sstream>
 
-extern "C" {
-    #include <lua.h>
-    #include <lauxlib.h>
+ConsoleSystem::ConsoleSystem(LoggerSystem& logger)
+    : m_logger(logger) {
+    registerCommand("clear", [this](const std::vector<std::string>&) {
+        m_logger.clear();
+    });
+
+    registerCommand("help", [this](const std::vector<std::string>&) {
+        std::string list = "[Console] 可用指令:";
+        for (const auto& [name, _] : m_commands) {
+            list += " " + name;
+        }
+        m_logger.log(list);
+    });
 }
 
-void ConsoleSystem::executeLua(const std::string& code) {
-    lua_State* L = m_scriptEngine->getRawState();
+void ConsoleSystem::registerCommand(const std::string& name, CommandHandler handler) {
+    if (!name.empty() && handler) {
+        m_commands[name] = std::move(handler);
+    }
+}
 
-    std::string evalCode = "return " + code;
-    if (luaL_dostring(L, evalCode.c_str()) == LUA_OK) {
-        if (lua_gettop(L) > 0) {
-            const char* res = lua_tostring(L, -1);
-            if (res) {
-                m_logger.log(std::string("[Result] ") + res);
-            }
-            lua_pop(L, 1);
-        }
-        return;
-    } else {
-        lua_pop(L, 1);
+void ConsoleSystem::unregisterCommand(const std::string& name) {
+    m_commands.erase(name);
+}
+
+void ConsoleSystem::executeCommand(const std::string& cmd) {
+    if (cmd.empty()) return;
+
+    m_logger.log("> " + cmd);
+    m_commandHistory.push_back(cmd);
+
+    std::istringstream iss(cmd);
+    std::string commandName;
+    if (!(iss >> commandName)) return;
+
+    std::vector<std::string> args;
+    std::string arg;
+    while (iss >> arg) {
+        args.push_back(std::move(arg));
     }
 
-    if (luaL_dostring(L, code.c_str()) != LUA_OK) {
-        const char* err = lua_tostring(L, -1);
-        m_logger.error(std::string("[Lua Error] ") + (err ? err : "Unknown error"));
-        lua_pop(L, 1);
+    auto it = m_commands.find(commandName);
+    if (it != m_commands.end()) {
+        it->second(args);
+    } else {
+        m_logger.warn("[Console] 未知指令: " + commandName + "（輸入 help 查看可用指令）");
     }
 }

@@ -8,9 +8,6 @@
 #include <vector>
 #include <variant>
 #include <Core/Depersonalization.h>
-extern "C" {
-    #include <lua.h>
-}
 
 // 基礎事件類別
 class Event {
@@ -115,38 +112,7 @@ public:
     int mods; // ★ 攜帶修飾鍵 (GLFW_MOD_CONTROL, GLFW_MOD_SHIFT 等)
 };
 
-// 1. 模組向 ScriptEngine 推送/撤銷專屬 Lua 函式
-class RegisterScriptBindingEvent : public Event {
-public:
-    struct FuncEntry {
-        std::string name;
-        lua_CFunction func;
-    };
-
-    RegisterScriptBindingEvent(Depersonalization providerId,
-                               std::string registryKey,
-                               void* instancePtr,
-                               std::vector<FuncEntry> functions)
-    : providerId(providerId),
-    registryKey(std::move(registryKey)),
-    instancePtr(instancePtr),
-    functions(std::move(functions)) {}
-
-    Depersonalization providerId;
-    std::string registryKey;
-    void* instancePtr;
-    std::vector<FuncEntry> functions;
-};
-
-class UnregisterScriptBindingEvent : public Event {
-public:
-    explicit UnregisterScriptBindingEvent(Depersonalization providerId)
-    : providerId(providerId) {}
-
-    Depersonalization providerId;
-};
-
-// 2. 遠端設定指令事件（Lua 腳本、Console 或 UI 皆可發布）
+// 1. 遠端設定指令事件（Console 或 UI 皆可發布）
 using RemoteSettingValue = std::variant<bool, int, float, std::string>;
 
 class RemoteSettingRequestEvent : public Event {

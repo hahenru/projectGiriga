@@ -58,8 +58,6 @@ public:
 
 private:
     void bindEvents();
-    void registerScriptBindings();
-    void unregisterScriptBindings();
 
     UIRenderer m_renderer;
     EventBus& m_eventBus;
@@ -68,7 +66,7 @@ private:
 
     // 嚴格分層的四棵樹（由底到頂）
     std::vector<DyingUIEntry> m_dyingSceneUI;               // 1) 延遲消亡場景 UI
-    std::unique_ptr<UIContainer> m_activeSceneUI{nullptr};  // 2) 當前場景 UI（遊戲/Lua 腳本 UI）
+    std::unique_ptr<UIContainer> m_activeSceneUI{nullptr};  // 2) 當前場景 UI
     UIContainer m_overlayUI;                                // 3) 引擎/系統覆蓋層（Console、開發者視窗、設定選單）
     UIContainer m_popupUI;                                  // 4) 最頂層彈出層（右鍵選單等）
 

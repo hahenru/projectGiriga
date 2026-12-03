@@ -2,7 +2,6 @@
 #define GIRIGARA_SERVER_SERVER_SERVERRESOURCEMANAGER_H
 
 #include <Resource/IResourceManager.h>
-#include <Resource/ScriptResource.h>
 #include <Resource/GpkArchive.h>
 #include <unordered_map>
 #include <memory>
@@ -15,10 +14,6 @@ class ServerResourceManager : public IResourceManager {
 public:
     explicit ServerResourceManager(LoggerSystem& logger);
     ~ServerResourceManager() override = default;
-
-    // 專用腳本載入
-    ScriptResource& loadScript(const std::string& name, const std::vector<std::string>& candidates);
-    ScriptResource& loadScript(const std::string& name, const std::string& path);
 
     // --- 封包掛載 ---
     bool mountArchive(const std::string& archivePath, const GpkArchive::Key256& key);

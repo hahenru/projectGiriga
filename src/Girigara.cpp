@@ -1,5 +1,4 @@
 #include <Girigara.h>
-#include <Resource/ScriptResource.h>
 #include <Server/ServerConfig.h>
 #include <Scene/EngineScene.h>
 #include <chrono>
@@ -73,7 +72,6 @@ void Girigara::initHeadlessSubsystems() {
         m_network = std::make_unique<ENetNode>(*m_context->logger);
     }
 
-    loadSystemScripts("./assets/sysScripts");
     m_sceneManager = std::make_unique<SceneManager>(*m_context);
 }
 
@@ -109,8 +107,7 @@ void Girigara::initGraphicalSubsystems() {
     // 3. 載入預設字型（註：Shader 將於下一步改為載入 SPIR-V 與 VulkanPipeline）
     m_clientResources->loadFont("default", "./assets/font/NaikaiFont-Regular.ttf", 48);
 
-    // 4. 載入系統腳本並建立場景管理器
-    loadSystemScripts("./assets/sysScripts");
+    // 4. 建立場景管理器
     m_sceneManager = std::make_unique<SceneManager>(*m_context);
 
     // 5. 建立純淨 UIManager，並依設定掛載內建開發者工具
@@ -187,38 +184,6 @@ void Girigara::initDevTools(float width, float height) {
     });
 }
 #endif
-
-void Girigara::loadSystemScripts(const std::string& directoryPath) {
-    fs::path dir(directoryPath);
-    if (!fs::exists(dir) || !fs::is_directory(dir)) {
-        m_context->logger->warn("[Script] 找不到系統腳本資料夾: " + directoryPath);
-        return;
-    }
-
-    for (const auto& entry : fs::recursive_directory_iterator(dir)) {
-        if (entry.is_regular_file() && entry.path().extension() == ".lua") {
-            std::string filePath = entry.path().string();
-            std::string scriptName = entry.path().stem().string();
-            try {
-                if (m_config.headless) {
-                    m_serverResources->loadScript(scriptName, filePath);
-                } else {
-#ifndef GIRIGARA_SERVER
-                    m_clientResources->loadScript(scriptName, filePath);
-#endif
-                }
-                const auto& scriptRes = m_context->resources->get<ScriptResource>(scriptName);
-                if (m_context->scriptEngine->executeResource(scriptRes)) {
-                    m_context->logger->info("[Script] 已載入系統腳本: " + scriptName);
-                } else {
-                    m_context->logger->error("[Script] 執行腳本失敗: " + filePath);
-                }
-            } catch (const std::exception& e) {
-                m_context->logger->error(std::string("[Script] 載入例外: ") + e.what());
-            }
-        }
-    }
-}
 
 bool Girigara::startServer(uint16_t port, size_t maxClients) {
     if (!m_network) return false;

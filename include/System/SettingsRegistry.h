@@ -54,8 +54,6 @@ public:
     SettingItem* findByUUID(uint64_t uuid);
 
 private:
-    void registerScriptBindings();
-    void unregisterScriptBindings();
     void bindEvents();
 
     EventBus& m_eventBus;

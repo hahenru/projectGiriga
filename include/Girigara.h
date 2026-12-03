@@ -62,9 +62,6 @@ public:
     void stopIntegratedServer();
 #endif
 
-    // 系統腳本載入
-    void loadSystemScripts(const std::string& directoryPath = "./assets/sysScripts");
-
     // 場景切換與掛載
     template <typename T, typename... Args>
     void switchScene(Args&&... args) {
@@ -77,7 +74,6 @@ public:
     LoggerSystem& getLogger() { return *m_context->logger; }
     ConsoleSystem& getConsole() { return *m_context->console; }
     FileSystem& getFileSystem() { return *m_context->fileSystem; }
-    ScriptEngine& getScriptEngine() { return *m_context->scriptEngine; }
     SceneManager& getSceneManager() { return *m_sceneManager; }
     IResourceManager& getResources() { return *m_context->resources; }
     ENetNode* getNetwork() { return m_network.get(); }
