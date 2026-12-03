@@ -14,11 +14,13 @@ int main() {
     engine.startServer(cfg.port, cfg.maxClients);
     engine.run();
 #else
-    Girigara engine({
+	Girigara engine({
         .headless = false,
         .width = 800,
         .height = 600,
         .title = "Project Girigara",
+        .targetFps = 60,
+        .enableOvertimeWatchdog = true,
         .enableAudio = true,
         .enableNetwork = true,
         .enableDevTools = true

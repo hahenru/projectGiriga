@@ -170,10 +170,10 @@ WIN_CROSS_SERVER_LDFLAGS = $(WIN_CROSS_COMMON_LIBS) \
 WIN_NAT_WINDRES  = windres
 WIN_NAT_CXX      = g++
 WIN_NAT_CC       = gcc
-WIN_NAT_CXXFLAGS = -g -std=c++23 -MMD -MP -I./include -I"$(VULKAN_SDK)/Include"
+WIN_NAT_CXXFLAGS = -g -std=c++23 -MMD -MP -I./include -I"$(VULKAN_SDK)/Include" -I"$(VULKAN_SDK)/Include/vma"
 WIN_NAT_CFLAGS   = -g -MMD -MP -I./include
 
-WIN_NAT_LDFLAGS = -mwindows -Wl,--subsystem,windows -L"$(VULKAN_SDK)/Lib" \
+WIN_NAT_LDFLAGS = -mwindows -Wl,--subsystem,windows -L"$(VULKAN_SDK)/Lib" -L"$(VULKAN_SDK)/Lib" \
                   -lglfw3 -lvulkan-1 -lvk-bootstrap -llua -lfreetype -lgdi32 -lpthread -lole32 \
                   -lenet -lws2_32 -lwinmm -lminiz
 

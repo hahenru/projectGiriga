@@ -3,6 +3,8 @@
 #include <Server/ServerConfig.h>
 #include <Scene/EngineScene.h>
 #include <chrono>
+#include <thread>
+#include <cstdlib>
 #include <filesystem>
 
 #ifndef GIRIGARA_SERVER
@@ -295,12 +297,35 @@ void Girigara::runGraphicalLoop() {
     if (m_windows.empty()) return;
 
     m_isRunning = true;
-    float lastTime = static_cast<float>(glfwGetTime());
+
+    using clock = std::chrono::steady_clock;
+
+    // 物理與場景邏輯固定以 120Hz (8.333ms) 步進，確保 30Hz 開發與 120Hz 正式版行為一致
+    constexpr float fixedLogicDt = 1.0f / 120.0f;
+    constexpr auto logicStepDuration = std::chrono::microseconds(8333);
+
+    // 依據設定決定渲染節流間隔（預設 120Hz = 8333us；開發設 30Hz = 33333us）
+    const int targetFps = (m_config.targetFps > 0) ? m_config.targetFps : 120;
+    const auto renderFrameDuration = std::chrono::microseconds(1000000 / targetFps);
+
+    constexpr auto suspendThreshold = std::chrono::milliseconds(250);
+    constexpr uint32_t maxOvertimeCount = 10000;
+    uint32_t overtimeCount = 0;
+
+    auto lastTime = clock::now();
+    auto nextFrame = lastTime;
+    std::chrono::nanoseconds accumulator{0};
 
     while (m_isRunning && !m_windows.front()->shouldClose()) {
-        float currentTime = static_cast<float>(glfwGetTime());
-        float dt = currentTime - lastTime;
+        auto currentTime = clock::now();
+        auto frameTime = currentTime - lastTime;
         lastTime = currentTime;
+
+        // 排除系統休眠或視窗拖曳造成的時間跳躍
+        if (frameTime > suspendThreshold) {
+            frameTime = logicStepDuration;
+        }
+        accumulator += frameTime;
 
         // 1. 輪詢所有視窗事件與非同步事件佇列
         for (auto& win : m_windows) {
@@ -313,31 +338,52 @@ void Girigara::runGraphicalLoop() {
             m_network->poll(0);
         }
 
-        // 3. 邏輯更新（場景與 UI）
-        m_sceneManager->update(dt);
-        m_uiManager->update(dt);
+        // 3. 固定步長邏輯更新（30Hz 開發模式下每幀會連續步進 4 次，物理速度不變）
+        while (accumulator >= logicStepDuration) {
+            m_sceneManager->update(fixedLogicDt);
+            m_uiManager->update(fixedLogicDt);
+            accumulator -= logicStepDuration;
+        }
 
         // 4. 畫面渲染（多視窗 Vulkan 雙階段 Dynamic Rendering 管線）
-		for (size_t i = 0; i < m_windows.size(); ++i) {
-			auto& win = m_windows[i];
-			uint32_t imageIndex = 0;
-			VkCommandBuffer cmd = win->beginCommandBuffer(imageIndex);
-			if (cmd == VK_NULL_HANDLE) continue;
+        for (size_t i = 0; i < m_windows.size(); ++i) {
+            auto& win = m_windows[i];
+            uint32_t imageIndex = 0;
+            VkCommandBuffer cmd = win->beginCommandBuffer(imageIndex);
+            if (cmd == VK_NULL_HANDLE) continue;
 
-			// Pass 1（主視窗專屬）：若當前為 EngineScene，先將所有內嵌 UIViewport 離屏渲染完畢
-			if (i == 0) {
-				if (auto* engineScene = dynamic_cast<EngineScene*>(m_sceneManager->getCurrentScene())) {
-					engineScene->renderViewportsOffscreen(cmd);
-				}
-			}
+            // Pass 1（主視窗專屬）：若當前為 EngineScene，先將所有內嵌 UIViewport 離屏渲染完畢
+            if (i == 0) {
+                if (auto* engineScene = dynamic_cast<EngineScene*>(m_sceneManager->getCurrentScene())) {
+                    engineScene->renderViewportsOffscreen(cmd);
+                }
+            }
 
-			// Pass 2：開啟主視窗 Swapchain Dynamic Rendering，繪製場景 UI、UIWindow 視口與開發者 Console
-			win->beginSwapchainRendering(cmd, imageIndex);
-			if (i == 0 && m_uiManager) {
-				m_uiManager->render(cmd);
-			}
-			win->endFrame(imageIndex);
-		}
-	}
+            // Pass 2：開啟主視窗 Swapchain Dynamic Rendering，繪製場景 UI、UIWindow 視口與開發者 Console
+            win->beginSwapchainRendering(cmd, imageIndex);
+            if (i == 0 && m_uiManager) {
+                m_uiManager->render(cmd);
+            }
+            win->endFrame(imageIndex);
+        }
+
+        // 5. sleep_until 節流休眠與硬體超時看門狗
+        nextFrame += renderFrameDuration;
+        auto afterRender = clock::now();
+
+        if (afterRender > nextFrame) {
+            auto lag = afterRender - nextFrame;
+            if (m_config.enableOvertimeWatchdog && lag < suspendThreshold) {
+                ++overtimeCount;
+                if (overtimeCount >= maxOvertimeCount) {
+                    m_context->logger->error("[Watchdog] 硬體算力或供電持續超時達 10,000 次，強制終止執行。");
+                    std::abort();
+                }
+            }
+            nextFrame = afterRender;
+        }
+
+        std::this_thread::sleep_until(nextFrame);
+    }
 }
 #endif

@@ -13,6 +13,8 @@ int main() {
         config.enableAudio = true;
         config.enableNetwork = true;
         config.enableDevTools = true;
+		config.targetFps = 30;
+		config.enableOvertimeWatchdog = false;
 
         Girigara engine(config);
 

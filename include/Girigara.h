@@ -31,7 +31,9 @@ struct GirigaraConfig {
     int width = 1280;
     int height = 720;
     std::string title = "Project Girigara";
-    int tickRate = 20;                  // 固定邏輯更新頻率 (Hz)
+    int tickRate = 20;                  // 固定邏輯更新頻率 (Hz，無頭伺服器用)
+    int targetFps = 120;                // 圖形模式目標渲染幀率 (Hz，開發時可設 30 省電)
+    bool enableOvertimeWatchdog = true; // true = 累計 10,000 次單幀超時直接 std::abort() 閃退
     bool enableAudio = true;
     bool enableNetwork = true;
     bool enableDevTools = true;         // 內建開發者 Console 與系統設定視窗
