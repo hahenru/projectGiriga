@@ -311,16 +311,19 @@ void WindowManager::updateScaleCache() {
 }
 
 void WindowManager::onCursorPos(double xpos, double ypos) {
+    if (m_killSwitch && m_killSwitch->disableMouseMove) return;
     m_eventBus.publish(MouseMovedEvent(xpos * m_scaleX, ypos * m_scaleY));
 }
 
 void WindowManager::onMouseButton(int button, int action, int mods) {
+    if (m_killSwitch && m_killSwitch->disableMouseButtons) return;
     double xpos, ypos;
     glfwGetCursorPos(m_window, &xpos, &ypos);
     m_eventBus.publish(MouseButtonEvent(button, action, mods, xpos * m_scaleX, ypos * m_scaleY));
 }
 
 void WindowManager::onKey(int key, int scancode, int action, int mods) {
+    if (m_killSwitch && m_killSwitch->disableKeyboard) return;
     KeyEvent keyEvent(key, scancode, action, mods);
     m_eventBus.publish(keyEvent);
 
@@ -334,6 +337,7 @@ void WindowManager::onKey(int key, int scancode, int action, int mods) {
 }
 
 void WindowManager::onChar(unsigned int codepoint) {
+    if (m_killSwitch && m_killSwitch->disableTextInput) return;
     m_eventBus.publish(CharInputEvent(codepoint));
 }
 
@@ -357,6 +361,7 @@ void WindowManager::onWindowContentScale(float /*xscale*/, float /*yscale*/) {
 }
 
 void WindowManager::onScroll(double xoffset, double yoffset) {
+    if (m_killSwitch && m_killSwitch->disableMouseScroll) return;
     int mods = 0;
     if (glfwGetKey(m_window, GLFW_KEY_LEFT_CONTROL) == GLFW_PRESS ||
         glfwGetKey(m_window, GLFW_KEY_RIGHT_CONTROL) == GLFW_PRESS) {
@@ -376,6 +381,7 @@ void WindowManager::onScroll(double xoffset, double yoffset) {
 }
 
 void WindowManager::onDrop(int count, const char** paths) {
+    if (m_killSwitch && m_killSwitch->disableFileDrop) return;
     if (count <= 0 || !paths) return;
     std::vector<std::string> dropped;
     dropped.reserve(static_cast<size_t>(count));

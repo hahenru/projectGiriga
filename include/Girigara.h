@@ -8,7 +8,9 @@
 #include <thread>
 #include <cstdint>
 
+#include <Core/Export.h>
 #include <Core/CoreContext.h>
+#include <Core/InputKillSwitch.h>
 #include <Scene/SceneManager.h>
 #include <Network/ENetContext.h>
 #include <Network/ENetNode.h>
@@ -40,10 +42,12 @@ struct GirigaraConfig {
     bool enableAudio = true;
     bool enableNetwork = true;
     bool enableDevTools = true;         // 內建開發者 Console 與系統設定視窗
+    bool rebuildWindowOnResume = true;  // Android 切背景/鎖屏回來是否重建視窗（false = 保持無頭執行不恢復渲染）
+    InputKillSwitch inputKillSwitch{};  // 鍵盤/滑鼠/觸控/手把輸入源頭總開關
     std::string serverConfigPath = "server.cfg"; // 無頭模式自動讀取的設定檔
 };
 
-class Girigara {
+class GIRIGARA_API Girigara {
 public:
     explicit Girigara(const GirigaraConfig& config = GirigaraConfig{});
     ~Girigara();
@@ -74,6 +78,11 @@ public:
     }
 
     // 核心子系統存取（給各個 main 進入點或測試程式直接呼叫）
+    InputKillSwitch& getInputKillSwitch() noexcept { return m_config.inputKillSwitch; }
+    const InputKillSwitch& getInputKillSwitch() const noexcept { return m_config.inputKillSwitch; }
+    bool shouldRebuildWindowOnResume() const noexcept { return m_config.rebuildWindowOnResume; }
+    void setRebuildWindowOnResume(bool rebuild) noexcept { m_config.rebuildWindowOnResume = rebuild; }
+
     CoreContext& getContext() { return *m_context; }
     EventBus& getEventBus() { return *m_context->eventBus; }
     LoggerSystem& getLogger() { return *m_context->logger; }

@@ -8,10 +8,11 @@
 #define GLM_FORCE_DEPTH_ZERO_TO_ONE
 #endif
 
+#include <Core/Export.h>
 #include <glm/glm.hpp>
 #include <glm/gtc/quaternion.hpp>
 
-class Transform {
+class GIRIGARA_API Transform {
 public:
     Transform() = default;
     Transform(const glm::vec3& position,

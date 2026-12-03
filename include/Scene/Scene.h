@@ -9,6 +9,7 @@
 #include <unordered_map>
 #include <utility>
 #include <vector>
+#include <Core/Export.h>
 #include <Core/Identifiable.h>
 #include <Core/SceneClock.h>
 #include <World/EchoSpirit.h>
@@ -34,7 +35,7 @@ enum class SceneExecutionMode {
     DedicatedThread     // 分配專屬 std::jthread 獨立固定時鐘步進（適合大型主世界地圖）
 };
 
-class Scene : public Identifiable {
+class GIRIGARA_API Scene : public Identifiable {
 public:
     Scene(CoreContext& ctx, SceneManager& manager);
     ~Scene() override;

@@ -10,6 +10,7 @@
 #include <thread>
 #include <cstdint>
 
+#include <Core/Export.h>
 #include <Core/Identifiable.h>
 #include <Core/CoreContext.h>
 #include <Scene/Scene.h>
@@ -30,7 +31,7 @@ struct SceneSlot {
     std::jthread dedicatedWorker;
 };
 
-class SceneManager : public Identifiable {
+class GIRIGARA_API SceneManager : public Identifiable {
 public:
     explicit SceneManager(CoreContext& ctx);
     ~SceneManager() override;

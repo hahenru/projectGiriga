@@ -1,6 +1,7 @@
 #ifndef GIRIGARA_WORLD_CAMERA3D_H
 #define GIRIGARA_WORLD_CAMERA3D_H
 
+#include <Core/Export.h>
 #include <World/EchoSpirit.h>
 
 enum class CameraProjection {
@@ -8,7 +9,7 @@ enum class CameraProjection {
     Orthographic
 };
 
-class Camera3D : public EchoSpirit {
+class GIRIGARA_API Camera3D : public EchoSpirit {
 public:
     Camera3D() = default;
     explicit Camera3D(std::string name, float fovDegrees = 60.0f, float nearPlane = 0.1f, float farPlane = 1000.0f);

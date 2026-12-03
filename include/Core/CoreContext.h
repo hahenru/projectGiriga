@@ -1,6 +1,7 @@
 #ifndef GIRIGARA_CORE_CORE_CORECONTEXT_H
 #define GIRIGARA_CORE_CORE_CORECONTEXT_H
 
+#include <Core/Export.h>
 #include <memory>
 #include <System/LoggerSystem.h>
 #include <System/ConsoleSystem.h>
@@ -12,7 +13,7 @@
 #include <System/FileSystem.h>
 #include <System/ThreadPool.h>
 
-class CoreContext {
+class GIRIGARA_API CoreContext {
 public:
     CoreContext();
     virtual ~CoreContext();

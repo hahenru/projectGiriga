@@ -1,6 +1,7 @@
 #ifndef GIRIGARA_WORLD_ECHO_SPIRIT_H
 #define GIRIGARA_WORLD_ECHO_SPIRIT_H
 
+#include <Core/Export.h>
 #include <Core/Identifiable.h>
 #include <Core/SceneClock.h>
 #include <World/Transform.h>
@@ -13,7 +14,7 @@
 
 class Scene;
 
-class EchoSpirit : public Identifiable {
+class GIRIGARA_API EchoSpirit : public Identifiable {
 public:
     EchoSpirit() = default;
     explicit EchoSpirit(std::string name);

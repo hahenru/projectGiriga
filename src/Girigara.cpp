@@ -104,6 +104,7 @@ void Girigara::initGraphicalSubsystems() {
         m_config.width, m_config.height, m_config.title,
         *m_vkCtx, *m_context->eventBus, *m_context->logger
     );
+    mainWin->setInputKillSwitch(&m_config.inputKillSwitch);
 
     int fbWidth = m_config.width;
     int fbHeight = m_config.height;

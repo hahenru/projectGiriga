@@ -98,6 +98,11 @@ ALL_PURE_CLIENT_SRC = $(COMMON_SRC) $(NET_SRC) $(CLIENT_SRC)
 ALL_SERVER_SRC      = $(COMMON_SRC) $(NET_SRC) $(SERVER_SRC)
 ALL_ENGINE_SRC      = src/engine_main.cpp $(filter-out src/main.cpp, $(ALL_CLIENT_SRC))
 
+# 動態庫原始碼（移除 main.cpp，純 C++23 匯出）
+LIB_FANCHFE_SRC     = $(filter-out src/main.cpp, $(ALL_CLIENT_SRC))
+LIB_AKIRA_SRC       = $(filter-out src/main.cpp, $(ALL_PURE_CLIENT_SRC))
+LIB_NORYK_SRC       = $(filter-out src/main.cpp, $(ALL_SERVER_SRC))
+
 # ==========================================
 # 目錄結構與產出路徑集中定義 (三端完全對稱)
 # ==========================================
@@ -115,6 +120,9 @@ LINUX_TARGET            = $(LINUX_OUT_DIR)/projectGIRIGARA
 LINUX_PURE_CLIENT_TARGET = $(LINUX_OUT_DIR)/projectGIRIGARA_pure_client
 LINUX_SERVER_TARGET     = $(LINUX_OUT_DIR)/projectGIRIGARA_server
 LINUX_ENGINE_TARGET     = $(LINUX_OUT_DIR)/projectGIRIGARA_engine
+LINUX_LIB_FANCHFE       = $(LINUX_OUT_DIR)/libfanchfe.so
+LINUX_LIB_AKIRA         = $(LINUX_OUT_DIR)/libakira.so
+LINUX_LIB_NORYK         = $(LINUX_OUT_DIR)/libnoryk.so
 PACKAGE_LINUX           = $(LINUX_OUT_DIR)/ProjectGirigara_linux.tar.gz
 
 # --- [2] Windows 交叉編譯輸出路徑 (build/win64_cross/) ---
@@ -126,6 +134,9 @@ WIN_CROSS_ENGINE_OBJ_DIR = $(WIN_CROSS_OUT_DIR)/obj/Engine
 WIN_CROSS_TARGET         = $(WIN_CROSS_OUT_DIR)/projectGIRIGARA.exe
 WIN_CROSS_SERVER_TARGET  = $(WIN_CROSS_OUT_DIR)/projectGIRIGARA_server.exe
 WIN_CROSS_ENGINE_TARGET  = $(WIN_CROSS_OUT_DIR)/projectGIRIGARA_engine.exe
+WIN_CROSS_LIB_FANCHFE    = $(WIN_CROSS_OUT_DIR)/fanchfe.dll
+WIN_CROSS_LIB_AKIRA      = $(WIN_CROSS_OUT_DIR)/akira.dll
+WIN_CROSS_LIB_NORYK      = $(WIN_CROSS_OUT_DIR)/noryk.dll
 PACKAGE_WIN_CROSS        = $(WIN_CROSS_OUT_DIR)/ProjectGirigara_win64_cross.zip
 
 # --- [3] Windows 原生編譯輸出路徑 (build/win64_native/) ---
@@ -137,6 +148,9 @@ WIN_NAT_ENGINE_OBJ_DIR  = $(WIN_NAT_OUT_DIR)/obj/Engine
 WIN_NAT_TARGET          = $(WIN_NAT_OUT_DIR)/projectGIRIGARA.exe
 WIN_NAT_SERVER_TARGET   = $(WIN_NAT_OUT_DIR)/projectGIRIGARA_server.exe
 WIN_NAT_ENGINE_TARGET   = $(WIN_NAT_OUT_DIR)/projectGIRIGARA_engine.exe
+WIN_NAT_LIB_FANCHFE     = $(WIN_NAT_OUT_DIR)/fanchfe.dll
+WIN_NAT_LIB_AKIRA       = $(WIN_NAT_OUT_DIR)/akira.dll
+WIN_NAT_LIB_NORYK       = $(WIN_NAT_OUT_DIR)/noryk.dll
 PACKAGE_WIN_NAT         = $(WIN_NAT_OUT_DIR)/ProjectGirigara_win64_native.zip
 
 # ==========================================
@@ -144,8 +158,8 @@ PACKAGE_WIN_NAT         = $(WIN_NAT_OUT_DIR)/ProjectGirigara_win64_native.zip
 # ==========================================
 CXX = g++
 CC  = gcc
-CXXFLAGS = -g -std=c++23 -MMD -MP -fPIE -I./include $(shell pkg-config --cflags freetype2 miniz vulkan 2>/dev/null)
-CFLAGS   = -g -MMD -MP -fPIE -I./include
+CXXFLAGS = -g -std=c++23 -MMD -MP -fPIC -I./include $(shell pkg-config --cflags freetype2 miniz vulkan 2>/dev/null)
+CFLAGS   = -g -MMD -MP -fPIC -I./include
 
 LINUX_LDFLAGS        = -lglfw -lvulkan -lvk-bootstrap -ldl -lpthread -lasound -lm -lenet $(shell pkg-config --libs freetype2 miniz 2>/dev/null)
 LINUX_SERVER_LDFLAGS = -ldl -lpthread -lm -lenet $(shell pkg-config --libs miniz 2>/dev/null)
@@ -197,6 +211,10 @@ LINUX_SERVER_OBJS = $(patsubst src/%.cpp, $(LINUX_SERVER_OBJ_DIR)/%.o, $(filter 
 LINUX_ENGINE_OBJS = $(patsubst src/%.cpp, $(LINUX_ENGINE_OBJ_DIR)/%.o, $(filter %.cpp, $(ALL_ENGINE_SRC))) \
                     $(patsubst src/%.c,   $(LINUX_ENGINE_OBJ_DIR)/%.o, $(filter %.c,   $(ALL_ENGINE_SRC)))
 
+LINUX_LIB_FANCHFE_OBJS = $(filter-out $(LINUX_CLIENT_OBJ_DIR)/main.o, $(LINUX_CLIENT_OBJS))
+LINUX_LIB_AKIRA_OBJS   = $(filter-out $(LINUX_PURE_CLIENT_OBJ_DIR)/main.o, $(LINUX_PURE_CLIENT_OBJS))
+LINUX_LIB_NORYK_OBJS   = $(filter-out $(LINUX_SERVER_OBJ_DIR)/main.o, $(LINUX_SERVER_OBJS))
+
 # Windows Cross
 WIN_CROSS_CLIENT_OBJS = $(patsubst src/%.cpp, $(WIN_CROSS_CLIENT_OBJ_DIR)/%.o, $(filter %.cpp, $(ALL_CLIENT_SRC))) \
                         $(patsubst src/%.c,   $(WIN_CROSS_CLIENT_OBJ_DIR)/%.o, $(filter %.c,   $(ALL_CLIENT_SRC)))
@@ -223,8 +241,25 @@ all: linux-all win64-all
 # ==========================================
 # [1] Linux 原生建置流程 (build/linux/)
 # ==========================================
-linux-all: linux-client linux-pure-client linux-server linux-engine copy_assets_linux package_linux
+linux-all: linux-client linux-pure-client linux-server linux-engine linux-libs copy_assets_linux package_linux
 linux: linux-client copy_assets_linux package_linux
+
+linux-libs: linux-lib-fanchfe linux-lib-akira linux-lib-noryk
+
+linux-lib-fanchfe: $(SPV_SHADERS) $(LINUX_LIB_FANCHFE)
+$(LINUX_LIB_FANCHFE): $(LINUX_LIB_FANCHFE_OBJS)
+	@mkdir -p $(dir $@)
+	$(CXX) -shared $(LINUX_LIB_FANCHFE_OBJS) -o $@ $(LINUX_LDFLAGS)
+
+linux-lib-akira: $(SPV_SHADERS) $(LINUX_LIB_AKIRA)
+$(LINUX_LIB_AKIRA): $(LINUX_LIB_AKIRA_OBJS)
+	@mkdir -p $(dir $@)
+	$(CXX) -shared $(LINUX_LIB_AKIRA_OBJS) -o $@ $(LINUX_LDFLAGS)
+
+linux-lib-noryk: $(LINUX_LIB_NORYK)
+$(LINUX_LIB_NORYK): $(LINUX_LIB_NORYK_OBJS)
+	@mkdir -p $(dir $@)
+	$(CXX) -shared $(LINUX_LIB_NORYK_OBJS) -o $@ $(LINUX_SERVER_LDFLAGS)
 
 linux-client: $(SPV_SHADERS) $(LINUX_TARGET)
 $(LINUX_TARGET): $(LINUX_CLIENT_OBJS)
@@ -289,6 +324,39 @@ package_linux: $(LINUX_TARGET) $(LINUX_SERVER_TARGET) $(LINUX_ENGINE_TARGET) cop
 # ==========================================
 win64-all: win64-client win64-server win64-engine copy_assets_win_cross package_win_cross
 win64: win64-client copy_assets_win_cross package_win_cross
+
+win64-libs: win64-lib-fanchfe win64-lib-akira win64-lib-noryk
+
+WIN_CROSS_LIB_FANCHFE_OBJS = $(patsubst src/%.cpp, $(WIN_CROSS_OUT_DIR)/obj/LibFanchfe/%.o, $(filter %.cpp, $(LIB_FANCHFE_SRC)))
+WIN_CROSS_LIB_AKIRA_OBJS   = $(patsubst src/%.cpp, $(WIN_CROSS_OUT_DIR)/obj/LibAkira/%.o,   $(filter %.cpp, $(LIB_AKIRA_SRC)))
+WIN_CROSS_LIB_NORYK_OBJS   = $(patsubst src/%.cpp, $(WIN_CROSS_OUT_DIR)/obj/LibNoryk/%.o,   $(filter %.cpp, $(LIB_NORYK_SRC)))
+
+win64-lib-fanchfe: $(SPV_SHADERS) $(WIN_CROSS_LIB_FANCHFE)
+$(WIN_CROSS_LIB_FANCHFE): $(WIN_CROSS_LIB_FANCHFE_OBJS)
+	@mkdir -p $(dir $@)
+	$(WIN_CROSS_CXX) -shared $(WIN_CROSS_LIB_FANCHFE_OBJS) -o $@ -Wl,--out-implib,$(WIN_CROSS_OUT_DIR)/libfanchfe.dll.a $(WIN_CROSS_LDFLAGS)
+
+$(WIN_CROSS_OUT_DIR)/obj/LibFanchfe/%.o: src/%.cpp
+	@mkdir -p $(dir $@)
+	$(WIN_CROSS_CXX) $(WIN_CROSS_CXXFLAGS) -DGIRIGARA_BUILD_SHARED -c $< -o $@
+
+win64-lib-akira: $(SPV_SHADERS) $(WIN_CROSS_LIB_AKIRA)
+$(WIN_CROSS_LIB_AKIRA): $(WIN_CROSS_LIB_AKIRA_OBJS)
+	@mkdir -p $(dir $@)
+	$(WIN_CROSS_CXX) -shared $(WIN_CROSS_LIB_AKIRA_OBJS) -o $@ -Wl,--out-implib,$(WIN_CROSS_OUT_DIR)/libakira.dll.a $(WIN_CROSS_LDFLAGS)
+
+$(WIN_CROSS_OUT_DIR)/obj/LibAkira/%.o: src/%.cpp
+	@mkdir -p $(dir $@)
+	$(WIN_CROSS_CXX) $(WIN_CROSS_CXXFLAGS) -DGIRIGARA_PURE_CLIENT -DGIRIGARA_BUILD_SHARED -c $< -o $@
+
+win64-lib-noryk: $(WIN_CROSS_LIB_NORYK)
+$(WIN_CROSS_LIB_NORYK): $(WIN_CROSS_LIB_NORYK_OBJS)
+	@mkdir -p $(dir $@)
+	$(WIN_CROSS_CXX) -shared $(WIN_CROSS_LIB_NORYK_OBJS) -o $@ -Wl,--out-implib,$(WIN_CROSS_OUT_DIR)/libnoryk.dll.a $(WIN_CROSS_SERVER_LDFLAGS)
+
+$(WIN_CROSS_OUT_DIR)/obj/LibNoryk/%.o: src/%.cpp
+	@mkdir -p $(dir $@)
+	$(WIN_CROSS_CXX) $(WIN_CROSS_CXXFLAGS) -DGIRIGARA_SERVER -DGIRIGARA_BUILD_SHARED -c $< -o $@
 
 $(WIN_CROSS_CLIENT_OBJ_DIR)/GirigaraRC.o: Girigara.rc
 	@mkdir -p $(dir $@)
@@ -528,8 +596,8 @@ else
 endif
 
 .PHONY: all \
-        linux-all linux linux-client linux-pure-client linux-server linux-engine copy_assets_linux package_linux \
-        win64-all win64 win64-client win64-server win64-engine copy_assets_win_cross package_win_cross \
+        linux-all linux linux-client linux-pure-client linux-server linux-engine linux-libs linux-lib-fanchfe linux-lib-akira linux-lib-noryk copy_assets_linux package_linux \
+        win64-all win64 win64-client win64-server win64-engine win64-libs win64-lib-fanchfe win64-lib-akira win64-lib-noryk copy_assets_win_cross package_win_cross \
         win64-native-all win64-native win64-native-client win64-native-server win64-native-engine \
         copy_assets_win_nat package_win_nat \
         rpm flatpak flatpak-install clean tree map help

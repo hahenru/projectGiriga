@@ -26,12 +26,16 @@
   - **雙階段渲染與離屏視口**：`WindowManager` 管理獨立 `VkSurfaceKHR` 與 `VkSwapchainKHR`，主迴圈分為 **Pass 1**（`beginCommandBuffer` 後由 `EngineScene` 呼叫各 `UIViewport::renderSceneOffscreen` 渲染至含 `VK_FORMAT_D32_SFLOAT` 深度緩衝的 `VulkanRenderTarget`）與 **Pass 2**（`beginSwapchainRendering` 後由 `UIManager::render` 合成所有 `UIWindow` 與全螢幕 UI，最後 `endFrame` 提交呈現）。
   - **文字與圖片懶上傳**：`TextTexture` 僅在 CPU 端烘焙單通道點陣與維護 `m_revision`，由 `UIRenderer` 依 `revision` 自動懶上傳並快取至 GPU `VulkanTexture`；`WorldRenderer` 亦支援 `ImageResource` 自動懶上傳與熱重載。
 - **建置系統**：純 GNU `Makefile`（不使用 CMake），`include/` 與 `src/` 嚴格 1:1 目錄對齊。
-- **分流建置目標**：
-  - `projectGIRIGARA`：預設整合版 Client（含本機 Server 能力）。
-  - `projectGIRIGARA_pure_client`：純客戶端（定義 `GIRIGARA_PURE_CLIENT`，`make linux-pure-client`，零 Server 模組與無頭分身依賴，僅連線遠端伺服器）。
-  - `projectGIRIGARA_server`：無頭伺服器（定義 `GIRIGARA_SERVER`，零視窗、零音訊、零 Vulkan、零 `SettingsRegistry` 依賴，讀取自動生成的 `server.cfg`）。
+- **分流建置目標與動態庫命名（純 C++23 匯出，嚴格禁用 `extern "C"` C ABI）**：
+  - `projectGIRIGARA` / **`libfanchfe.so` / `fanchfe.dll`**：預設混合端（Integrated Client，含本機內建無頭 Server 能力）。
+  - `projectGIRIGARA_pure_client` / **`libakira.so` / `akira.dll`**：純客戶端（定義 `GIRIGARA_PURE_CLIENT`，零 Server 模組與無頭分身依賴，僅連線遠端伺服器，亦為 Android 打包主力）。
+  - `projectGIRIGARA_server` / **`libnoryk.so` / `noryk.dll`**：無頭伺服器（定義 `GIRIGARA_SERVER`，零視窗、零音訊、零 Vulkan、零 `SettingsRegistry` 依賴，讀取自動生成的 `server.cfg`）。
   - `projectGIRIGARA_engine`：獨立遊戲引擎編輯器工作區入口（`src/engine_main.cpp` + `EngineScene`），支援在 `UIWindow` 中內嵌即時離屏 3D/2D 渲染的 `UIViewport` 視口與 `~` 鍵喚出 `UIConsole`。
-- **開發與發版環境**：Fedora Linux (KDE Plasma on Wayland, HiDPI) 與 Windows 原生 MinGW-w64，支援 Linux 端交叉編譯 Windows 版與 Flatpak (`com.hahenru.girigara`) / RPM 打包。
+- **開發與發版環境**：Fedora Linux (KDE Plasma on Wayland, HiDPI)、Windows 原生 MinGW-w64 與 Android NDK（**最低 Android 13 / API 33，目標 Android 16 / API 36，不允許更低**），支援 Linux 端交叉編譯 Windows 版與 Flatpak (`com.hahenru.girigara`) / RPM 打包。
+- **輸入總開關與 Android 視窗生命週期**：
+  - `InputKillSwitch`（`include/Core/InputKillSwitch.h`）：集中封鎖鍵盤、文字輸入、滑鼠移動/按鍵/滾輪、觸控、手把、檔案拖放等事件於進入 `EventBus` 之前。
+  - `GirigaraConfig::rebuildWindowOnResume`：控制 Android 切背景 / 鎖屏回來是否重建渲染視窗；設為 `false` 時不結束軟體，保持無頭背景運行且不恢復渲染。
+- **資源封包**：保留 `GpkArchive` 與 `miniz` 依賴以備未來調整。
 - **專案架構設計** : 絕不使用 ECS 架構，盡可能使用傳統 OOP；並以「**Server 權威計算、Client 純輸入與顯示**」為雙端分離原則。
 
 ## 3. 現有核心系統

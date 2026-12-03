@@ -1,6 +1,7 @@
 #ifndef GIRIGARA_NETWORK_NETWORK_SYSTEM_H
 #define GIRIGARA_NETWORK_NETWORK_SYSTEM_H
 
+#include <Core/Export.h>
 #include <Core/Identifiable.h>
 #include <Event/EventBus.h>
 #include <Network/ENetNode.h>
@@ -11,7 +12,7 @@
 #include <unordered_map>
 #include <unordered_set>
 
-class NetworkSystem : public Identifiable {
+class GIRIGARA_API NetworkSystem : public Identifiable {
 public:
     NetworkSystem(ENetNode& node, EventBus& eventBus, SceneManager& sceneManager, LoggerSystem& logger);
     ~NetworkSystem() override;

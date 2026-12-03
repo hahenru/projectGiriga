@@ -8,6 +8,7 @@
 #define GLM_FORCE_DEPTH_ZERO_TO_ONE
 #endif
 
+#include <Core/Export.h>
 #include <vulkan/vulkan.h>
 #include <vk_mem_alloc.h>
 #include <glm/glm.hpp>
@@ -50,7 +51,7 @@ struct Mesh3D {
     uint32_t indexCount = 0;
 };
 
-class WorldRenderer {
+class GIRIGARA_API WorldRenderer {
 public:
     WorldRenderer(VulkanContext& vkCtx,
                   VkFormat colorFormat = VK_FORMAT_B8G8R8A8_UNORM,

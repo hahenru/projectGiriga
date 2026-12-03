@@ -9,6 +9,8 @@
 #include <array>
 #include <cstdint>
 
+#include <Core/Export.h>
+#include <Core/InputKillSwitch.h>
 #include <Event/EventBus.h>
 
 class LoggerSystem;
@@ -21,7 +23,7 @@ struct FrameSyncData {
     VkFence inFlightFence = VK_NULL_HANDLE;
 };
 
-class WindowManager {
+class GIRIGARA_API WindowManager {
 public:
     static constexpr uint32_t MAX_FRAMES_IN_FLIGHT = 2;
 
@@ -37,6 +39,7 @@ public:
     bool shouldClose() const { return glfwWindowShouldClose(m_window); }
     void pollEvents() const { glfwPollEvents(); }
     bool isWindowFocused() const { return m_windowFocused; }
+    void setInputKillSwitch(const InputKillSwitch* killSwitch) noexcept { m_killSwitch = killSwitch; }
 
     
     // 步驟 1：取得 Swapchain 影像並開啟主 CommandBuffer 錄製（回傳 VK_NULL_HANDLE 代表最小化或重建中，略過本幀）
@@ -96,6 +99,7 @@ private:
     VulkanContext& m_vkCtx;
     EventBus& m_eventBus;
     LoggerSystem& m_logger;
+    const InputKillSwitch* m_killSwitch = nullptr;
 
     // 視窗專屬 Vulkan 表面與交換鏈
     VkSurfaceKHR m_surface = VK_NULL_HANDLE;

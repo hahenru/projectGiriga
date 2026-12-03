@@ -1,5 +1,6 @@
 #ifndef GIRIGARA_INCLUDE_NETWORK_ENETNODE_H
 #define GIRIGARA_INCLUDE_NETWORK_ENETNODE_H
+#include <Core/Export.h>
 #include <enet/enet.h>
 #include <string>
 #include <vector>
@@ -15,7 +16,7 @@ enum class NetRole {
     Client
 };
 
-class ENetNode {
+class GIRIGARA_API ENetNode {
 public:
     using OnConnectCallback    = std::function<void(uint32_t peerId)>;
     using OnDisconnectCallback = std::function<void(uint32_t peerId)>;

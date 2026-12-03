@@ -1,6 +1,7 @@
 #ifndef GIRIGARA_UI_UI_MANAGER_H
 #define GIRIGARA_UI_UI_MANAGER_H
 
+#include <Core/Export.h>
 #include <Core/Identifiable.h>
 #include <UI/UIContainer.h>
 #include <UI/UIFactory.h>
@@ -19,7 +20,7 @@ struct DyingUIEntry {
     float maxLifetime = 0.25f;
 };
 
-class UIManager : public Identifiable {
+class GIRIGARA_API UIManager : public Identifiable {
 public:
     UIManager(VulkanContext& vkCtx, VkFormat colorFormat,
               EventBus& eventBus,
