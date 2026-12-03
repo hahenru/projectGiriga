@@ -2,7 +2,7 @@
 #include <Renderer/UIRenderer.h>
 #include <UI/UIWindow.h>
 #include <algorithm>
-#include <GLFW/glfw3.h>
+#include <Core/InputCode.h>
 
 void UIContainer::addChild(std::unique_ptr<UIElement> child) {
     if (child) {
@@ -97,7 +97,7 @@ bool UIContainer::handleMouseButton(int button, int action, int mods, double x, 
                 setFocusedElement(clickedElement);
 
                 // ★ 加在這裡：當滑鼠按下且子元件成功消耗事件時且該物件允許，將其提升至最頂層
-                if (action == GLFW_PRESS && clickedElement->canBringToFront()) {
+                if (action == InputCode::ActionPress && clickedElement->canBringToFront()) {
                     bringToFront(clickedElement);
                 }
 

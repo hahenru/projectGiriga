@@ -1,10 +1,14 @@
 // src/Renderer/UIRenderer.cpp
 #include <Renderer/UIRenderer.h>
 #include <Renderer/VulkanContext.h>
+#include <System/FileSystem.h>
 #include <fstream>
 #include <stdexcept>
 #include <algorithm>
 #include <array>
+#ifdef __ANDROID__
+#include <android/asset_manager.h>
+#endif
 
 UIRenderer::UIRenderer(VulkanContext& vkCtx, VkFormat colorFormat, float screenWidth, float screenHeight)
     : m_vkCtx(vkCtx),
@@ -69,15 +73,33 @@ void UIRenderer::createDescriptorResources() {
 }
 
 VkShaderModule UIRenderer::loadShaderModule(const std::string& spvPath) {
+    std::vector<uint32_t> buffer;
+    size_t fileSize = 0;
+
     std::ifstream file(spvPath, std::ios::ate | std::ios::binary);
-    if (!file.is_open()) {
+    if (file.is_open()) {
+        fileSize = static_cast<size_t>(file.tellg());
+        buffer.resize(fileSize / sizeof(uint32_t));
+        file.seekg(0);
+        file.read(reinterpret_cast<char*>(buffer.data()), static_cast<std::streamsize>(fileSize));
+    }
+#ifdef __ANDROID__
+    else if (auto* mgr = static_cast<AAssetManager*>(FileSystem::getAndroidAssetManager())) {
+        std::string assetPath = spvPath;
+        if (assetPath.rfind("./assets/", 0) == 0) assetPath.erase(0, 9);
+        else if (assetPath.rfind("assets/", 0) == 0) assetPath.erase(0, 7);
+        if (AAsset* asset = AAssetManager_open(mgr, assetPath.c_str(), AASSET_MODE_BUFFER)) {
+            fileSize = static_cast<size_t>(AAsset_getLength(asset));
+            buffer.resize(fileSize / sizeof(uint32_t));
+            AAsset_read(asset, buffer.data(), fileSize);
+            AAsset_close(asset);
+        }
+    }
+#endif
+
+    if (buffer.empty()) {
         throw std::runtime_error("[UIRenderer] Failed to open SPIR-V file: " + spvPath);
     }
-
-    size_t fileSize = static_cast<size_t>(file.tellg());
-    std::vector<uint32_t> buffer(fileSize / sizeof(uint32_t));
-    file.seekg(0);
-    file.read(reinterpret_cast<char*>(buffer.data()), static_cast<std::streamsize>(fileSize));
 
     VkShaderModuleCreateInfo createInfo{};
     createInfo.sType = VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO;
@@ -228,6 +250,14 @@ void UIRenderer::setScreenSize(float width, float height) {
 void UIRenderer::begin(VkCommandBuffer cmd) {
     m_currentCmd = cmd;
     if (m_currentCmd == VK_NULL_HANDLE) return;
+
+    ++m_frameCounter;
+    // 自動回收超過 4 幀未使用的文字 GPU 快取（安全避開 MAX_FRAMES_IN_FLIGHT=2 執行中幀，防止洩漏與 DescriptorPool 耗盡）
+    if (m_frameCounter > 4 && !m_textCache.empty()) {
+        std::erase_if(m_textCache, [this](const auto& kv) {
+            return (m_frameCounter - kv.second.lastUsedFrame) > 4;
+        });
+    }
 
     vkCmdBindPipeline(m_currentCmd, VK_PIPELINE_BIND_POINT_GRAPHICS, m_uiPipeline);
 
@@ -384,7 +414,8 @@ void UIRenderer::drawText(float x, float y, float width, float height,
                           const TextTexture& textTex, const float color[4]) {
     if (!textTex.isValid() || !color) return;
 
-    auto& entry = m_textCache[&textTex];
+    // 使用全域唯一單調遞增 ID 作為快取鍵，徹底杜絕堆積記憶體位址重用造成不同文字互撞或顯示殘留舊字
+    auto& entry = m_textCache[textTex.getId()];
     const uint64_t currentRev = textTex.getRevision();
 
     if (!entry.texture.isValid() || entry.uploadedRevision != currentRev) {
@@ -394,6 +425,7 @@ void UIRenderer::drawText(float x, float y, float width, float height,
         );
         entry.uploadedRevision = currentRev;
     }
+    entry.lastUsedFrame = m_frameCounter;
 
     // renderMode = 1 走 ui.frag 的單通道 R8 Alpha 混合分支
     drawTexture(x, y, width, height, entry.texture, color[0], color[1], color[2], color[3], 1);

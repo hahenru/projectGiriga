@@ -2,7 +2,7 @@
 #include <Renderer/UIRenderer.h>
 #include <UI/UIText.h>
 #include <Resource/IResourceManager.h>
-#include <GLFW/glfw3.h>
+#include <Core/InputCode.h>
 
 UIButton::UIButton(float x, float y, float width, float height)
 : UIContainer(x, y, width, height) {
@@ -97,8 +97,8 @@ bool UIButton::handleMouseMove(double x, double y) {
 bool UIButton::handleMouseButton(int button, int action, int mods, double x, double y) {
     if (!isVisible()) return false;
 
-    if (button == GLFW_MOUSE_BUTTON_LEFT) {
-        if (action == GLFW_PRESS) {
+    if (button == InputCode::MouseLeft) {
+        if (action == InputCode::ActionPress) {
             if (contains(x, y)) {
                 // 若被鎖定或冷卻中：吞噬點擊但不進入按壓狀態
                 if (m_isLocked || m_cooldownTimer > 0.0f) {
@@ -107,7 +107,7 @@ bool UIButton::handleMouseButton(int button, int action, int mods, double x, dou
                 m_isPressed = true;
                 return true;
             }
-        } else if (action == GLFW_RELEASE) {
+        } else if (action == InputCode::ActionRelease) {
             if (m_isPressed && contains(x, y)) {
                 m_isPressed = false;
 

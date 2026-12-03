@@ -1,9 +1,13 @@
 #include <Renderer/WorldRenderer.h>
 #include <Renderer/VulkanContext.h>
+#include <System/FileSystem.h>
 #include <array>
 #include <cstring>
 #include <fstream>
 #include <stdexcept>
+#ifdef __ANDROID__
+#include <android/asset_manager.h>
+#endif
 
 WorldRenderer::WorldRenderer(VulkanContext& vkCtx, VkFormat colorFormat, VkFormat depthFormat)
     : m_vkCtx(vkCtx) {
@@ -53,15 +57,33 @@ WorldRenderer::~WorldRenderer() {
 }
 
 VkShaderModule WorldRenderer::loadShaderModule(const std::string& spvPath) {
+    std::vector<uint32_t> buffer;
+    size_t fileSize = 0;
+
     std::ifstream file(spvPath, std::ios::ate | std::ios::binary);
-    if (!file.is_open()) {
+    if (file.is_open()) {
+        fileSize = static_cast<size_t>(file.tellg());
+        buffer.resize(fileSize / sizeof(uint32_t));
+        file.seekg(0);
+        file.read(reinterpret_cast<char*>(buffer.data()), static_cast<std::streamsize>(fileSize));
+    }
+#ifdef __ANDROID__
+    else if (auto* mgr = static_cast<AAssetManager*>(FileSystem::getAndroidAssetManager())) {
+        std::string assetPath = spvPath;
+        if (assetPath.rfind("./assets/", 0) == 0) assetPath.erase(0, 9);
+        else if (assetPath.rfind("assets/", 0) == 0) assetPath.erase(0, 7);
+        if (AAsset* asset = AAssetManager_open(mgr, assetPath.c_str(), AASSET_MODE_BUFFER)) {
+            fileSize = static_cast<size_t>(AAsset_getLength(asset));
+            buffer.resize(fileSize / sizeof(uint32_t));
+            AAsset_read(asset, buffer.data(), fileSize);
+            AAsset_close(asset);
+        }
+    }
+#endif
+
+    if (buffer.empty()) {
         throw std::runtime_error("[WorldRenderer] Failed to open SPIR-V file: " + spvPath);
     }
-
-    size_t fileSize = static_cast<size_t>(file.tellg());
-    std::vector<uint32_t> buffer(fileSize / sizeof(uint32_t));
-    file.seekg(0);
-    file.read(reinterpret_cast<char*>(buffer.data()), static_cast<std::streamsize>(fileSize));
 
     VkShaderModuleCreateInfo createInfo{};
     createInfo.sType = VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO;

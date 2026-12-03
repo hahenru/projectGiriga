@@ -31,6 +31,10 @@ public:
     // 嘗試在 (row, col) 落子；成功回傳 true 並自動切換回合或判定勝負
     bool placeStone(int row, int col);
 
+    // 悔棋：撤銷最後一手，若原本已分勝負亦會恢復對弈狀態
+    bool undo() noexcept;
+    bool canUndo() const noexcept { return !m_history.empty(); }
+
     StoneColor getCell(int row, int col) const noexcept;
     StoneColor getCurrentTurn() const noexcept { return m_currentTurn; }
     GomokuStatus getStatus() const noexcept { return m_status; }
@@ -56,6 +60,7 @@ private:
     int m_lastRow = -1;
     int m_lastCol = -1;
     std::vector<std::pair<int, int>> m_winningLine;
+    std::vector<std::pair<int, int>> m_history;
 };
 
 #endif // GOMOKU_RULES_H

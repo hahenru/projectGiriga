@@ -12,6 +12,7 @@
 
 #include <Core/Export.h>
 #include <Core/Identifiable.h>
+#include <Core/MoveOnlyTask.h>
 #include <Core/CoreContext.h>
 #include <Scene/Scene.h>
 #include <Event/EventBus.h>
@@ -134,7 +135,7 @@ private:
     SceneID m_primarySceneId = 0;
 
     std::mutex m_pendingMutex;
-    std::vector<std::move_only_function<void()>> m_pendingOps;
+    std::vector<MoveOnlyTask> m_pendingOps;
 };
 
 #endif // GIRIGARA_SCENE_SCENE_MANAGER_H

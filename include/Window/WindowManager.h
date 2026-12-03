@@ -11,6 +11,7 @@
 
 #include <Core/Export.h>
 #include <Core/InputKillSwitch.h>
+#include <Window/IPlatformWindow.h>
 #include <Event/EventBus.h>
 
 class LoggerSystem;
@@ -23,7 +24,7 @@ struct FrameSyncData {
     VkFence inFlightFence = VK_NULL_HANDLE;
 };
 
-class GIRIGARA_API WindowManager {
+class GIRIGARA_API WindowManager : public IPlatformWindow {
 public:
     static constexpr uint32_t MAX_FRAMES_IN_FLIGHT = 2;
 
@@ -36,22 +37,25 @@ public:
     WindowManager& operator=(const WindowManager&) = delete;
 
     GLFWwindow* getWindow() const { return m_window; }
-    bool shouldClose() const { return glfwWindowShouldClose(m_window); }
-    void pollEvents() const { glfwPollEvents(); }
-    bool isWindowFocused() const { return m_windowFocused; }
-    void setInputKillSwitch(const InputKillSwitch* killSwitch) noexcept { m_killSwitch = killSwitch; }
+    bool shouldClose() const override { return glfwWindowShouldClose(m_window); }
+    void pollEvents() const override { glfwPollEvents(); }
+    bool isWindowFocused() const override { return m_windowFocused; }
+    bool hasRenderSurface() const override { return m_surface != VK_NULL_HANDLE; }
+    void getFramebufferSize(int& outWidth, int& outHeight) const override {
+        glfwGetFramebufferSize(m_window, &outWidth, &outHeight);
+    }
+    void setInputKillSwitch(const InputKillSwitch* killSwitch) noexcept override { m_killSwitch = killSwitch; }
 
-    
     // 步驟 1：取得 Swapchain 影像並開啟主 CommandBuffer 錄製（回傳 VK_NULL_HANDLE 代表最小化或重建中，略過本幀）
-    VkCommandBuffer beginCommandBuffer(uint32_t& outImageIndex);
+    VkCommandBuffer beginCommandBuffer(uint32_t& outImageIndex) override;
     // 步驟 2：轉換 Swapchain Image Layout 並開啟主視窗 Dynamic Rendering（在所有離屏 RenderTarget 畫完後呼叫）
-    void beginSwapchainRendering(VkCommandBuffer cmd, uint32_t imageIndex);
+    void beginSwapchainRendering(VkCommandBuffer cmd, uint32_t imageIndex) override;
     // 步驟 3：結束主視窗 Dynamic Rendering、轉為 PRESENT_SRC_KHR 並提交佇列
-    void endFrame(uint32_t imageIndex);
+    void endFrame(uint32_t imageIndex) override;
 
     // 供 UIRenderer 與 RenderPass 查詢當前 Swapchain 狀態
-    VkFormat getSwapchainImageFormat() const { return m_swapchainImageFormat; }
-    VkExtent2D getSwapchainExtent() const { return m_swapchainExtent; }
+    VkFormat getSwapchainImageFormat() const override { return m_swapchainImageFormat; }
+    VkExtent2D getSwapchainExtent() const override { return m_swapchainExtent; }
     VkImage getSwapchainImage(uint32_t index) const { return m_swapchainImages[index]; }
     VkImageView getSwapchainImageView(uint32_t index) const { return m_swapchainImageViews[index]; }
     uint32_t getCurrentFrameIndex() const { return m_currentFrame; }

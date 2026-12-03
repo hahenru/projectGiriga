@@ -1,17 +1,20 @@
 #ifndef GOMOKU_BOARD_SCENE_H
 #define GOMOKU_BOARD_SCENE_H
 
+#include <GomokuAppContext.h>
 #include <GomokuExport.h>
 #include <GomokuRules.h>
 #include <Scene/Scene.h>
-#include <functional>
 #include <memory>
 
 class UIText;
 
 class GOMOKU_API GomokuBoardScene : public Scene {
 public:
-    GomokuBoardScene(CoreContext& ctx, SceneManager& manager, std::function<void()> onExitGame = nullptr);
+    GomokuBoardScene(CoreContext& ctx,
+                     SceneManager& manager,
+                     std::shared_ptr<GomokuAppContext> appCtx = nullptr,
+                     std::shared_ptr<GomokuRules> existingRules = nullptr);
     ~GomokuBoardScene() override = default;
 
     void onEnter() override;
@@ -22,8 +25,9 @@ private:
     void refreshStatusText();
 
     std::shared_ptr<GomokuRules> m_rules;
+    bool m_shouldResetOnEnter = true;
     std::shared_ptr<bool> m_alive;
-    std::function<void()> m_onExitGame;
+    std::shared_ptr<GomokuAppContext> m_appCtx;
     UIText* m_statusText = nullptr;
     UIText* m_moveCountText = nullptr;
 };

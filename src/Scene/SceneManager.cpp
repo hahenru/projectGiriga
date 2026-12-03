@@ -70,7 +70,7 @@ void SceneManager::stopAndClearAllImmediate() {
 }
 
 void SceneManager::applyPendingOperations() {
-    std::vector<std::move_only_function<void()>> ops;
+    std::vector<MoveOnlyTask> ops;
     {
         std::lock_guard<std::mutex> lock(m_pendingMutex);
         if (m_pendingOps.empty()) return;

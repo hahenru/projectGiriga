@@ -24,6 +24,7 @@ public:
 private:
     FT_Library m_ft = nullptr;
     FT_Face m_face = nullptr;
+    std::vector<uint8_t> m_fontBuffer;
     unsigned int m_fontSize = 0;
 };
 
@@ -41,6 +42,7 @@ public:
     const std::vector<unsigned char>& getBitmap() const { return m_bitmap; }
     int getWidth() const { return m_width; }
     int getHeight() const { return m_height; }
+    uint64_t getId() const { return m_id; }
     uint64_t getRevision() const { return m_revision; }
     bool isValid() const { return !m_bitmap.empty() && m_width > 0 && m_height > 0; }
 
@@ -59,6 +61,7 @@ private:
     std::vector<unsigned char> m_bitmap;
     int m_width = 0;
     int m_height = 0;
+    uint64_t m_id = 0;
     uint64_t m_revision = 0;
 };
 

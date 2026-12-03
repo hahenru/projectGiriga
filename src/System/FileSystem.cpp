@@ -3,8 +3,23 @@
 #include <Event/Event.h>
 #include <filesystem>
 #include <fstream>
+#ifdef __ANDROID__
+#include <android/asset_manager.h>
+#endif
 
 namespace fs = std::filesystem;
+
+namespace {
+    void* g_androidAssetManager = nullptr;
+}
+
+void FileSystem::setAndroidAssetManager(void* assetManager) noexcept {
+    g_androidAssetManager = assetManager;
+}
+
+void* FileSystem::getAndroidAssetManager() noexcept {
+    return g_androidAssetManager;
+}
 
 FileSystem::FileSystem(EventBus& eventBus, LoggerSystem& logger)
 : m_eventBus(eventBus), m_logger(logger) {
@@ -47,21 +62,46 @@ bool FileSystem::isRegularFile(const std::string& path) const {
 
 bool FileSystem::readBinary(const std::string& path, std::vector<uint8_t>& outData) const {
     std::ifstream in(fs::path(path), std::ios::binary | std::ios::ate);
-    if (!in.is_open()) return false;
+    if (in.is_open()) {
+        std::streamsize sz = in.tellg();
+        in.seekg(0, std::ios::beg);
+        if (sz < 0) return false;
 
-    std::streamsize sz = in.tellg();
-    in.seekg(0, std::ios::beg);
-    if (sz < 0) return false;
+        outData.resize(static_cast<size_t>(sz));
+        if (sz > 0) {
+            in.read(reinterpret_cast<char*>(outData.data()), sz);
+            if (!in.good() && !in.eof()) {
+                outData.clear();
+                return false;
+            }
+        }
+        return true;
+    }
 
-    outData.resize(static_cast<size_t>(sz));
-    if (sz > 0) {
-        in.read(reinterpret_cast<char*>(outData.data()), sz);
-        if (!in.good() && !in.eof()) {
-            outData.clear();
-            return false;
+#ifdef __ANDROID__
+    if (auto* mgr = static_cast<AAssetManager*>(g_androidAssetManager)) {
+        std::string assetPath = path;
+        if (assetPath.rfind("./assets/", 0) == 0) {
+            assetPath.erase(0, 9);
+        } else if (assetPath.rfind("assets/", 0) == 0) {
+            assetPath.erase(0, 7);
+        }
+        if (AAsset* asset = AAssetManager_open(mgr, assetPath.c_str(), AASSET_MODE_BUFFER)) {
+            off_t len = AAsset_getLength(asset);
+            if (len >= 0) {
+                outData.resize(static_cast<size_t>(len));
+                if (len > 0) {
+                    AAsset_read(asset, outData.data(), static_cast<size_t>(len));
+                }
+                AAsset_close(asset);
+                return true;
+            }
+            AAsset_close(asset);
         }
     }
-    return true;
+#endif
+
+    return false;
 }
 
 bool FileSystem::writeBinary(const std::string& path, const std::vector<uint8_t>& data) const {

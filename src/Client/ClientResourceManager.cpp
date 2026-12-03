@@ -46,6 +46,11 @@ FontResource& ClientResourceManager::loadFont(const std::string& name, const std
     }
 
     std::string path = resolvePath(candidates);
+#ifdef __ANDROID__
+    if (path.empty() && !candidates.empty()) {
+        path = candidates.front();
+    }
+#endif
     if (path.empty()) {
         throw std::runtime_error("[ClientResourceManager] Font not found: " + name);
     }

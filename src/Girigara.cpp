@@ -1,4 +1,5 @@
 #include <Girigara.h>
+#include <Core/InputCode.h>
 #ifndef GIRIGARA_PURE_CLIENT
 #include <Server/ServerConfig.h>
 #endif
@@ -9,10 +10,6 @@
 #include <thread>
 #include <cstdlib>
 #include <filesystem>
-
-#ifndef GIRIGARA_SERVER
-#include <GLFW/glfw3.h>
-#endif
 
 namespace fs = std::filesystem;
 
@@ -65,7 +62,9 @@ Girigara::~Girigara() {
     m_audio.reset();
     m_keyboard.reset();
     m_windows.clear();
+#ifndef __ANDROID__
     m_glfw.reset();
+#endif
 #endif
 
 #ifndef GIRIGARA_PURE_CLIENT
@@ -96,19 +95,33 @@ void Girigara::initHeadlessSubsystems() {
 
 #ifndef GIRIGARA_SERVER
 void Girigara::initGraphicalSubsystems() {
-    // 1. 初始化 GLFW、全局 Vulkan 裝置與主視窗（預留 m_windows 支援未來多視窗）
+    if (m_config.androidAssetManager) {
+        FileSystem::setAndroidAssetManager(m_config.androidAssetManager);
+    }
+
+    // 1. 初始化平台視窗、全局 Vulkan 裝置與主視窗（預留 m_windows 支援多視窗）
+#ifndef __ANDROID__
     m_glfw = std::make_unique<GlfwContext>();
+#endif
     m_vkCtx = std::make_unique<VulkanContext>(*m_context->logger, true);
 
+#ifdef __ANDROID__
+    auto mainWin = std::make_unique<AndroidWindow>(
+        static_cast<ANativeWindow*>(m_config.nativeWindowHandle),
+        *m_vkCtx, *m_context->eventBus, *m_context->logger,
+        m_config.rebuildWindowOnResume
+    );
+#else
     auto mainWin = std::make_unique<WindowManager>(
         m_config.width, m_config.height, m_config.title,
         *m_vkCtx, *m_context->eventBus, *m_context->logger
     );
+#endif
     mainWin->setInputKillSwitch(&m_config.inputKillSwitch);
 
     int fbWidth = m_config.width;
     int fbHeight = m_config.height;
-    glfwGetFramebufferSize(mainWin->getWindow(), &fbWidth, &fbHeight);
+    mainWin->getFramebufferSize(fbWidth, fbHeight);
     m_windows.push_back(std::move(mainWin));
 
     // 2. 初始化輸入、音訊、網路與資源管理器
@@ -171,7 +184,7 @@ void Girigara::initDevTools(float width, float height) {
     m_devConsole->setVisible(false);
 
     // ~ 鍵：切換開發者 Console
-    m_keyboard->registerShortcut(GLFW_KEY_GRAVE_ACCENT, 0, [this]() {
+    m_keyboard->registerShortcut(InputCode::KeyGraveAccent, 0, [this]() {
         if (!m_devConsole) return;
         bool next = !m_devConsole->isVisible();
         m_devConsole->setVisible(next);
@@ -189,7 +202,7 @@ void Girigara::initDevTools(float width, float height) {
     });
 
     // ESC 鍵：若 Console 開著優先關 Console，否則切換系統/開發者設定視窗
-    m_keyboard->registerShortcut(GLFW_KEY_ESCAPE, 0, [this]() {
+    m_keyboard->registerShortcut(InputCode::KeyEscape, 0, [this]() {
         if (m_devConsole && m_devConsole->isVisible()) {
             m_devConsole->setVisible(false);
             m_uiManager->getRootUI().setFocusedElement(nullptr);
@@ -343,9 +356,10 @@ void Girigara::runGraphicalLoop() {
         // 立即派發本幀剛產生的出站網路封包
         m_context->eventBus->dispatchQueued();
 
-        // 4. 畫面渲染（多視窗 Vulkan 雙階段 Dynamic Rendering 管線）
+        // 4. 畫面渲染（多視窗 Vulkan 雙階段 Dynamic Rendering 管線；無表面時自動略過以維持無頭運行）
         for (size_t i = 0; i < m_windows.size(); ++i) {
             auto& win = m_windows[i];
+            if (!win->hasRenderSurface()) continue;
             uint32_t imageIndex = 0;
             VkCommandBuffer cmd = win->beginCommandBuffer(imageIndex);
             if (cmd == VK_NULL_HANDLE) continue;

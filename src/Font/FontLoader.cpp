@@ -1,8 +1,13 @@
 #include <Font/FontLoader.h>
+#include <System/FileSystem.h>
 
 #include <stdexcept>
 #include <algorithm>
+#include <atomic>
 #include <utility>
+#ifdef __ANDROID__
+#include <android/asset_manager.h>
+#endif
 
 // ==========================================
 // FontLoader 實作
@@ -15,9 +20,30 @@ FontLoader::FontLoader(const std::string& fontPath, unsigned int fontSize)
     }
 
     if (FT_New_Face(m_ft, fontPath.c_str(), 0, &m_face)) {
-        FT_Done_FreeType(m_ft);
-        m_ft = nullptr;
-        throw std::runtime_error("Failed to load font from: " + fontPath);
+        bool loadedFromAsset = false;
+#ifdef __ANDROID__
+        if (auto* mgr = static_cast<AAssetManager*>(FileSystem::getAndroidAssetManager())) {
+            std::string assetPath = fontPath;
+            if (assetPath.rfind("./assets/", 0) == 0) assetPath.erase(0, 9);
+            else if (assetPath.rfind("assets/", 0) == 0) assetPath.erase(0, 7);
+            if (AAsset* asset = AAssetManager_open(mgr, assetPath.c_str(), AASSET_MODE_BUFFER)) {
+                off_t len = AAsset_getLength(asset);
+                if (len > 0) {
+                    m_fontBuffer.resize(static_cast<size_t>(len));
+                    AAsset_read(asset, m_fontBuffer.data(), static_cast<size_t>(len));
+                    if (FT_New_Memory_Face(m_ft, m_fontBuffer.data(), static_cast<FT_Long>(m_fontBuffer.size()), 0, &m_face) == 0) {
+                        loadedFromAsset = true;
+                    }
+                }
+                AAsset_close(asset);
+            }
+        }
+#endif
+        if (!loadedFromAsset) {
+            FT_Done_FreeType(m_ft);
+            m_ft = nullptr;
+            throw std::runtime_error("Failed to load font from: " + fontPath);
+        }
     }
 
     FT_Set_Pixel_Sizes(m_face, 0, fontSize);
@@ -29,7 +55,10 @@ FontLoader::~FontLoader() {
 }
 
 FontLoader::FontLoader(FontLoader&& other) noexcept
-    : m_ft(other.m_ft), m_face(other.m_face), m_fontSize(other.m_fontSize) {
+    : m_ft(other.m_ft),
+      m_face(other.m_face),
+      m_fontBuffer(std::move(other.m_fontBuffer)),
+      m_fontSize(other.m_fontSize) {
     other.m_ft = nullptr;
     other.m_face = nullptr;
     other.m_fontSize = 0;
@@ -48,6 +77,7 @@ FontLoader& FontLoader::operator=(FontLoader&& other) noexcept {
 
         m_ft = other.m_ft;
         m_face = other.m_face;
+        m_fontBuffer = std::move(other.m_fontBuffer);
         m_fontSize = other.m_fontSize;
 
         other.m_ft = nullptr;
@@ -61,7 +91,12 @@ FontLoader& FontLoader::operator=(FontLoader&& other) noexcept {
 // TextTexture 實作
 // ==========================================
 
-TextTexture::TextTexture(const FontLoader& font, const std::u32string& text) {
+namespace {
+    std::atomic<uint64_t> g_nextTextTextureId{1};
+}
+
+TextTexture::TextTexture(const FontLoader& font, const std::u32string& text)
+    : m_id(g_nextTextTextureId.fetch_add(1, std::memory_order_relaxed)) {
     bake(font.getFace(), text);
 }
 

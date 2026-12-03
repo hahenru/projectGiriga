@@ -1,6 +1,7 @@
 #ifndef GIRIGARA_SYSTEM_THREAD_POOL_H
 #define GIRIGARA_SYSTEM_THREAD_POOL_H
 
+#include <Core/MoveOnlyTask.h>
 #include <vector>
 #include <queue>
 #include <thread>
@@ -32,18 +33,18 @@ public:
         return res;
     }
 
-    void enqueue(std::move_only_function<void()> task);
+    void enqueue(MoveOnlyTask task);
 
     uint32_t getWorkerCount() const noexcept {
         return static_cast<uint32_t>(m_workers.size());
     }
 
 private:
-    void enqueueRaw(std::move_only_function<void()> task);
+    void enqueueRaw(MoveOnlyTask task);
     void workerLoop();
 
     std::vector<std::jthread> m_workers;
-    std::queue<std::move_only_function<void()>> m_tasks;
+    std::queue<MoveOnlyTask> m_tasks;
     std::mutex m_queueMutex;
     std::condition_variable m_condition;
     bool m_stopping = false;

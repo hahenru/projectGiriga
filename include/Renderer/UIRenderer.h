@@ -82,6 +82,7 @@ private:
     struct CachedTexture {
         VulkanTexture texture;
         uint64_t uploadedRevision = 0;
+        uint64_t lastUsedFrame = 0;
     };
 
     void createDescriptorResources();
@@ -109,7 +110,8 @@ private:
     std::unordered_map<const ImageResource*, CachedTexture> m_textureCache;
     float m_screenWidth = 0.0f;
     float m_screenHeight = 0.0f;
-	std::unordered_map<const TextTexture*, CachedTexture> m_textCache;
+    std::unordered_map<uint64_t, CachedTexture> m_textCache;
+    uint64_t m_frameCounter = 0;
 };
 
 #endif // GIRIGARA_RENDERER_UI_RENDERER_H

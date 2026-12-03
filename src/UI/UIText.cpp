@@ -98,7 +98,13 @@ void UIText::rebake() {
 }
 
 void UIText::render(UIRenderer& renderer) {
-    if (!m_visible || !m_texture || m_width <= 0.0f || m_height <= 0.0f) return;
+    if (!m_visible || !m_texture) return;
+
+    // 確保在建構後才掛上父節點（emplaceChild 先建構再 setParent）或父節點縮放時，自動縮放尺寸即時一致
+    if (m_autoShrink && m_parent) {
+        updateMetrics();
+    }
+    if (m_width <= 0.0f || m_height <= 0.0f) return;
 
     renderer.drawText(getGlobalX(), getGlobalY(), m_width, m_height, *m_texture, m_color);
 }

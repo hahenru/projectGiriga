@@ -20,9 +20,14 @@
 #endif
 
 #ifndef GIRIGARA_SERVER
+#include <Window/IPlatformWindow.h>
+#ifdef __ANDROID__
+#include <Window/AndroidWindow.h>
+#else
 #include <Window/GlfwContext.h>
-#include <Renderer/VulkanContext.h>
 #include <Window/WindowManager.h>
+#endif
+#include <Renderer/VulkanContext.h>
 #include <System/KeyboardSystem.h>
 #include <Client/ClientResourceManager.h>
 #include <Audio/AudioSystem.h>
@@ -44,6 +49,8 @@ struct GirigaraConfig {
     bool enableDevTools = true;         // 內建開發者 Console 與系統設定視窗
     bool rebuildWindowOnResume = true;  // Android 切背景/鎖屏回來是否重建視窗（false = 保持無頭執行不恢復渲染）
     InputKillSwitch inputKillSwitch{};  // 鍵盤/滑鼠/觸控/手把輸入源頭總開關
+    void* nativeWindowHandle = nullptr; // Android ANativeWindow*（桌面端為 nullptr）
+    void* androidAssetManager = nullptr; // Android AAssetManager*（桌面端為 nullptr）
     std::string serverConfigPath = "server.cfg"; // 無頭模式自動讀取的設定檔
 };
 
@@ -96,7 +103,7 @@ public:
 #ifndef GIRIGARA_SERVER
     SettingsRegistry& getSettings() { return *m_context->settings; }
     VulkanContext& getVulkanContext() { return *m_vkCtx; }
-    WindowManager* getMainWindow() { return m_windows.empty() ? nullptr : m_windows.front().get(); }
+    IPlatformWindow* getMainWindow() { return m_windows.empty() ? nullptr : m_windows.front().get(); }
     UIManager* getUIManager() { return m_uiManager.get(); }
     AudioSystem* getAudio() { return m_audio.get(); }
     KeyboardSystem* getKeyboard() { return m_keyboard.get(); }
@@ -130,9 +137,11 @@ private:
 
 #ifndef GIRIGARA_SERVER
     // 3. 圖形、多視窗預留、輸入、音訊與 UI 層
+#ifndef __ANDROID__
     std::unique_ptr<GlfwContext> m_glfw;
-	std::unique_ptr<VulkanContext> m_vkCtx;
-    std::vector<std::unique_ptr<WindowManager>> m_windows;
+#endif
+    std::unique_ptr<VulkanContext> m_vkCtx;
+    std::vector<std::unique_ptr<IPlatformWindow>> m_windows;
     std::unique_ptr<KeyboardSystem> m_keyboard;
     std::unique_ptr<AudioSystem> m_audio;
     std::unique_ptr<ClientResourceManager> m_clientResources;

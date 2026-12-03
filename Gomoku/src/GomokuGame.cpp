@@ -1,6 +1,8 @@
+#include <GomokuAppContext.h>
 #include <GomokuGame.h>
 #include <GomokuMenuScene.h>
 #include <Girigara.h>
+#include <memory>
 
 int GomokuGame::run() {
     GirigaraConfig config;
@@ -15,9 +17,11 @@ int GomokuGame::run() {
     config.rebuildWindowOnResume = true;
 
     Girigara engine(config);
-    engine.switchScene<GomokuMenuScene>([&engine]() {
+    auto appCtx = std::make_shared<GomokuAppContext>();
+    appCtx->onExitGame = [&engine]() {
         engine.stop();
-    });
+    };
+    engine.switchScene<GomokuMenuScene>(appCtx);
     engine.run();
     return 0;
 }

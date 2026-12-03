@@ -9,6 +9,9 @@
         android:minSdkVersion="33"
         android:targetSdkVersion="36" />
 
+    <!-- 允許遊戲中保持螢幕恆亮（禁止螢幕暗下） -->
+    <uses-permission android:name="android.permission.WAKE_LOCK" />
+
     <!-- Vulkan 1.3 硬體需求 -->
     <uses-feature
         android:name="android.hardware.vulkan.version"
@@ -17,6 +20,8 @@
 
     <application
         android:label="Gomoku"
+        android:allowBackup="true"
+        android:debuggable="true"
         android:hasCode="false">
 
         <activity

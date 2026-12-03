@@ -9,9 +9,11 @@ GomokuBoardView::GomokuBoardView(float x, float y, float size, std::shared_ptr<c
       m_rules(std::move(rules)) {}
 
 bool GomokuBoardView::screenToCell(double x, double y, int& outRow, int& outCol) const noexcept {
-    const float gx = getGlobalX();
-    const float gy = getGlobalY();
-    const float boardPx = std::min(getLocalWidth(), getLocalHeight());
+    const float w = getLocalWidth();
+    const float h = getLocalHeight();
+    const float boardPx = std::min(w, h);
+    const float gx = getGlobalX() + (w - boardPx) * 0.5f;
+    const float gy = getGlobalY() + (h - boardPx) * 0.5f;
     const float padding = boardPx * 0.06f;
     const float gridSpan = boardPx - padding * 2.0f;
     if (gridSpan <= 1.0f) return false;
@@ -82,9 +84,11 @@ void GomokuBoardView::drawStone(UIRenderer& renderer, float cx, float cy, float 
 void GomokuBoardView::render(UIRenderer& renderer) {
     if (!m_visible || !m_rules) return;
 
-    const float gx = getGlobalX();
-    const float gy = getGlobalY();
-    const float boardPx = std::min(getLocalWidth(), getLocalHeight());
+    const float w = getLocalWidth();
+    const float h = getLocalHeight();
+    const float boardPx = std::min(w, h);
+    const float gx = getGlobalX() + (w - boardPx) * 0.5f;
+    const float gy = getGlobalY() + (h - boardPx) * 0.5f;
     const float padding = boardPx * 0.06f;
     const float gridSpan = boardPx - padding * 2.0f;
     const float step = gridSpan / static_cast<float>(GomokuRules::kBoardSize - 1);

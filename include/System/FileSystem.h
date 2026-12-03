@@ -28,6 +28,10 @@ public:
 
     void setFileDropCallback(FileDropCallback callback);
 
+    // Android 平台專用：註冊 AAssetManager*（非 Android 平台為無操作）
+    static void setAndroidAssetManager(void* assetManager) noexcept;
+    static void* getAndroidAssetManager() noexcept;
+
 private:
     void bindEvents();
     void handleFileDrop(const std::vector<std::string>& paths);

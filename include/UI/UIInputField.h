@@ -6,7 +6,7 @@
 #include <Event/EventBus.h>
 #include <Renderer/UIRenderer.h>
 #include <Resource/IResourceManager.h>
-#include <GLFW/glfw3.h>
+#include <Core/InputCode.h>
 #include <string>
 #include <functional>
 
@@ -152,7 +152,7 @@ public:
     }
 
     bool handleMouseButton(int button, int action, int mods, double x, double y) override {
-        if (button == GLFW_MOUSE_BUTTON_LEFT && action == GLFW_PRESS) {
+        if (button == InputCode::MouseLeft && action == InputCode::ActionPress) {
             setFocused(contains(x, y));
             return isFocused();
         }
@@ -189,8 +189,8 @@ private:
 
         m_eventBus.subscribePriority<KeyEvent>([this](KeyEvent& e) {
             if (!this->isFocused() || !this->isVisible()) return;
-            if (e.action == GLFW_PRESS || e.action == GLFW_REPEAT) {
-                if (e.key == GLFW_KEY_BACKSPACE && !m_text.empty()) {
+            if (e.action == InputCode::ActionPress || e.action == InputCode::ActionRepeat) {
+                if (e.key == InputCode::KeyBackspace && !m_text.empty()) {
                     auto u32 = EncodingUtils::utf8ToUtf32(m_text);
                     if (!u32.empty()) {
                         u32.pop_back();
@@ -199,7 +199,7 @@ private:
                         syncTextLabel();
                     }
                     e.isHandled = true;
-                } else if (e.key == GLFW_KEY_ENTER) {
+                } else if (e.key == InputCode::KeyEnter) {
                     if (m_onSubmit) {
                         m_onSubmit(m_text);
                     }

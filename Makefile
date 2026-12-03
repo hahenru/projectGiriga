@@ -47,6 +47,7 @@ GUI_COMMON_SRC = \
 	src/UI/UIViewport.cpp \
 	src/Scene/EngineScene.cpp \
 	src/Window/WindowManager.cpp \
+	src/Window/AndroidWindow.cpp \
 	src/Renderer/VulkanTexture.cpp \
 	src/System/KeyboardSystem.cpp \
 	src/Font/FontLoader.cpp \
@@ -231,7 +232,8 @@ WIN_NAT_ENGINE_OBJS = $(patsubst src/%.cpp, $(WIN_NAT_ENGINE_OBJ_DIR)/%.o, $(fil
 
 DEPS = $(LINUX_CLIENT_OBJS:.o=.d) $(LINUX_PURE_CLIENT_OBJS:.o=.d) $(LINUX_SERVER_OBJS:.o=.d) $(LINUX_ENGINE_OBJS:.o=.d) \
        $(WIN_CROSS_CLIENT_OBJS:.o=.d) $(WIN_CROSS_SERVER_OBJS:.o=.d) $(WIN_CROSS_ENGINE_OBJS:.o=.d) \
-       $(WIN_NAT_CLIENT_OBJS:.o=.d) $(WIN_NAT_SERVER_OBJS:.o=.d) $(WIN_NAT_ENGINE_OBJS:.o=.d)
+       $(WIN_NAT_CLIENT_OBJS:.o=.d) $(WIN_NAT_SERVER_OBJS:.o=.d) $(WIN_NAT_ENGINE_OBJS:.o=.d) \
+       $(ANDROID_LIB_FANCHFE_OBJS:.o=.d) $(ANDROID_LIB_AKIRA_OBJS:.o=.d) $(ANDROID_LIB_NORYK_OBJS:.o=.d)
 
 # ==========================================
 # 總匯編譯入口
@@ -468,6 +470,63 @@ package_win_nat: $(WIN_NAT_TARGET) $(WIN_NAT_SERVER_TARGET) $(WIN_NAT_ENGINE_TAR
 	@echo [OK] Windows 原生發布包打包完成！
 
 # ==========================================
+# [4] Android NDK 交叉編譯設定 (minSdk 33 / targetSdk 36, arm64-v8a)
+# ==========================================
+ANDROID_HOME       := $(if $(wildcard $(ANDROID_HOME)/ndk/*),$(ANDROID_HOME),$(HOME)/Android/Sdk)
+ANDROID_NDK_HOME   := $(if $(wildcard $(ANDROID_NDK_HOME)/toolchains),$(ANDROID_NDK_HOME),$(firstword $(wildcard $(ANDROID_HOME)/ndk/*)))
+ANDROID_SYSROOT    ?= $(HOME)/Android/sysroot-arm64
+ANDROID_ABI         = arm64-v8a
+ANDROID_API_MIN     = 33
+ANDROID_OUT_DIR     = $(ROOT_BUILD_DIR)/android/$(ANDROID_ABI)
+ANDROID_CXX         = $(ANDROID_NDK_HOME)/toolchains/llvm/prebuilt/linux-x86_64/bin/aarch64-linux-android$(ANDROID_API_MIN)-clang++
+
+ANDROID_CXXFLAGS = -O2 -std=c++23 -MMD -MP -fPIC -DGIRIGARA_BUILD_SHARED \
+                   -I./include -I$(ANDROID_SYSROOT)/include -I$(ANDROID_SYSROOT)/include/freetype2
+ANDROID_LDFLAGS        = -shared -L$(ANDROID_SYSROOT)/lib -lvulkan -lvk-bootstrap -lfreetype -lminiz -lenet -landroid -llog -lm -lc++_shared
+ANDROID_SERVER_LDFLAGS = -shared -L$(ANDROID_SYSROOT)/lib -lminiz -lenet -llog -lm -lc++_shared
+
+ANDROID_LIB_FANCHFE_SRC = $(filter-out src/Window/WindowManager.cpp, $(LIB_FANCHFE_SRC))
+ANDROID_LIB_AKIRA_SRC   = $(filter-out src/Window/WindowManager.cpp, $(LIB_AKIRA_SRC))
+ANDROID_LIB_NORYK_SRC   = $(LIB_NORYK_SRC)
+
+ANDROID_LIB_FANCHFE_OBJS = $(patsubst src/%.cpp, $(ANDROID_OUT_DIR)/obj/LibFanchfe/%.o, $(filter %.cpp, $(ANDROID_LIB_FANCHFE_SRC)))
+ANDROID_LIB_AKIRA_OBJS   = $(patsubst src/%.cpp, $(ANDROID_OUT_DIR)/obj/LibAkira/%.o,   $(filter %.cpp, $(ANDROID_LIB_AKIRA_SRC)))
+ANDROID_LIB_NORYK_OBJS   = $(patsubst src/%.cpp, $(ANDROID_OUT_DIR)/obj/LibNoryk/%.o,   $(filter %.cpp, $(ANDROID_LIB_NORYK_SRC)))
+
+ANDROID_LIB_FANCHFE = $(ANDROID_OUT_DIR)/libfanchfe.so
+ANDROID_LIB_AKIRA   = $(ANDROID_OUT_DIR)/libakira.so
+ANDROID_LIB_NORYK   = $(ANDROID_OUT_DIR)/libnoryk.so
+
+android-libs: android-lib-fanchfe android-lib-akira android-lib-noryk
+
+android-lib-fanchfe: $(SPV_SHADERS) $(ANDROID_LIB_FANCHFE)
+$(ANDROID_LIB_FANCHFE): $(ANDROID_LIB_FANCHFE_OBJS)
+	@mkdir -p $(dir $@)
+	$(ANDROID_CXX) $(ANDROID_LIB_FANCHFE_OBJS) -o $@ $(ANDROID_LDFLAGS)
+
+$(ANDROID_OUT_DIR)/obj/LibFanchfe/%.o: src/%.cpp
+	@mkdir -p $(dir $@)
+	$(ANDROID_CXX) $(ANDROID_CXXFLAGS) -c $< -o $@
+
+android-lib-akira: $(SPV_SHADERS) $(ANDROID_LIB_AKIRA)
+$(ANDROID_LIB_AKIRA): $(ANDROID_LIB_AKIRA_OBJS)
+	@mkdir -p $(dir $@)
+	$(ANDROID_CXX) $(ANDROID_LIB_AKIRA_OBJS) -o $@ $(ANDROID_LDFLAGS)
+
+$(ANDROID_OUT_DIR)/obj/LibAkira/%.o: src/%.cpp
+	@mkdir -p $(dir $@)
+	$(ANDROID_CXX) $(ANDROID_CXXFLAGS) -DGIRIGARA_PURE_CLIENT -c $< -o $@
+
+android-lib-noryk: $(ANDROID_LIB_NORYK)
+$(ANDROID_LIB_NORYK): $(ANDROID_LIB_NORYK_OBJS)
+	@mkdir -p $(dir $@)
+	$(ANDROID_CXX) $(ANDROID_LIB_NORYK_OBJS) -o $@ $(ANDROID_SERVER_LDFLAGS)
+
+$(ANDROID_OUT_DIR)/obj/LibNoryk/%.o: src/%.cpp
+	@mkdir -p $(dir $@)
+	$(ANDROID_CXX) $(ANDROID_CXXFLAGS) -DGIRIGARA_SERVER -c $< -o $@
+
+# ==========================================
 # RPM / Flatpak 打包目標 (Linux 專用)
 # ==========================================
 VERSION = 0.1.5
@@ -600,4 +659,4 @@ endif
         win64-all win64 win64-client win64-server win64-engine win64-libs win64-lib-fanchfe win64-lib-akira win64-lib-noryk copy_assets_win_cross package_win_cross \
         win64-native-all win64-native win64-native-client win64-native-server win64-native-engine \
         copy_assets_win_nat package_win_nat \
-        rpm flatpak flatpak-install clean tree map help
+        rpm flatpak flatpak-install android-libs android-lib-fanchfe android-lib-akira android-lib-noryk clean tree map help

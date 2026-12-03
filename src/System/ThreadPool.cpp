@@ -29,12 +29,12 @@ ThreadPool::~ThreadPool() {
     }
 }
 
-void ThreadPool::enqueue(std::move_only_function<void()> task) {
+void ThreadPool::enqueue(MoveOnlyTask task) {
     if (!task) return;
     enqueueRaw(std::move(task));
 }
 
-void ThreadPool::enqueueRaw(std::move_only_function<void()> task) {
+void ThreadPool::enqueueRaw(MoveOnlyTask task) {
     {
         std::lock_guard<std::mutex> lock(m_queueMutex);
         if (m_stopping) return;
@@ -45,7 +45,7 @@ void ThreadPool::enqueueRaw(std::move_only_function<void()> task) {
 
 void ThreadPool::workerLoop() {
     while (true) {
-        std::move_only_function<void()> task;
+        MoveOnlyTask task;
         {
             std::unique_lock<std::mutex> lock(m_queueMutex);
             m_condition.wait(lock, [this]() {

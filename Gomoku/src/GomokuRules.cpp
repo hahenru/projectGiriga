@@ -14,6 +14,7 @@ void GomokuRules::reset() noexcept {
     m_lastRow = -1;
     m_lastCol = -1;
     m_winningLine.clear();
+    m_history.clear();
 }
 
 bool GomokuRules::placeStone(int row, int col) {
@@ -23,6 +24,7 @@ bool GomokuRules::placeStone(int row, int col) {
 
     const StoneColor placed = m_currentTurn;
     m_board[row][col] = placed;
+    m_history.emplace_back(row, col);
     m_lastRow = row;
     m_lastCol = col;
     ++m_moveCount;
@@ -33,6 +35,30 @@ bool GomokuRules::placeStone(int row, int col) {
         m_status = GomokuStatus::Draw;
     } else {
         m_currentTurn = (placed == StoneColor::Black) ? StoneColor::White : StoneColor::Black;
+    }
+
+    return true;
+}
+
+bool GomokuRules::undo() noexcept {
+    if (m_history.empty()) return false;
+
+    const auto [r, c] = m_history.back();
+    m_history.pop_back();
+
+    const StoneColor removed = m_board[r][c];
+    m_board[r][c] = StoneColor::None;
+    m_moveCount = static_cast<int>(m_history.size());
+    m_winningLine.clear();
+    m_status = GomokuStatus::Playing;
+    m_currentTurn = (removed != StoneColor::None) ? removed : StoneColor::Black;
+
+    if (!m_history.empty()) {
+        m_lastRow = m_history.back().first;
+        m_lastCol = m_history.back().second;
+    } else {
+        m_lastRow = -1;
+        m_lastCol = -1;
     }
 
     return true;
