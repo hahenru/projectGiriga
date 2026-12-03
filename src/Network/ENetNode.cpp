@@ -18,9 +18,10 @@ bool ENetNode::startServer(uint16_t port, size_t maxClients, size_t channels) {
 
     m_host = enet_host_create(&address, maxClients, channels, 0, 0);
     if (!m_host) {
-        std::cerr << "[ENetNode] Failed to create ENet server host on port " << port << "\n";
+        m_logger.error("[ENetNode] Failed to create ENet server host on port " + std::to_string(port));
         return false;
     }
+    m_role = NetRole::Server;
     m_peers.resize(maxClients, nullptr);
     return true;
 }
@@ -30,7 +31,7 @@ bool ENetNode::connectClient(const std::string& host, uint16_t port, size_t chan
 
     m_host = enet_host_create(nullptr, 1, channels, 0, 0);
     if (!m_host) {
-        std::cerr << "[ENetNode] Failed to create ENet client host.\n";
+        m_logger.error("[ENetNode] Failed to create ENet client host.");
         return false;
     }
 
@@ -40,11 +41,12 @@ bool ENetNode::connectClient(const std::string& host, uint16_t port, size_t chan
 
     ENetPeer* serverPeer = enet_host_connect(m_host, &address, channels, 0);
     if (!serverPeer) {
-        std::cerr << "[ENetNode] No available peers for initiating connection.\n";
+        m_logger.error("[ENetNode] No available peers for initiating connection.");
         shutdown();
         return false;
     }
 
+    m_role = NetRole::Client;
     m_peers.resize(1, nullptr);
     m_peers[0] = serverPeer;
     return true;
@@ -55,6 +57,7 @@ void ENetNode::shutdown() {
         enet_host_destroy(m_host);
         m_host = nullptr;
     }
+    m_role = NetRole::None;
     m_peers.clear();
 }
 
@@ -67,7 +70,7 @@ void ENetNode::poll(uint32_t timeoutMs) {
             case ENET_EVENT_TYPE_CONNECT: {
                 uint32_t assignedId = 0;
                 // 若為 Server，找空位配置 peerId；若為 Client，m_peers[0] 已經是 serverPeer
-                if (m_peers.size() > 1) {
+                if (m_role == NetRole::Server) {
                     for (uint32_t i = 0; i < m_peers.size(); ++i) {
                         if (m_peers[i] == nullptr) {
                             m_peers[i] = event.peer;

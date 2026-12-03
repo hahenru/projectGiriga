@@ -12,7 +12,10 @@
 #include <Scene/SceneManager.h>
 #include <Network/ENetContext.h>
 #include <Network/ENetNode.h>
+#include <Network/NetworkSystem.h>
+#ifndef GIRIGARA_PURE_CLIENT
 #include <Server/ServerResourceManager.h>
+#endif
 
 #ifndef GIRIGARA_SERVER
 #include <Window/GlfwContext.h>
@@ -53,10 +56,12 @@ public:
     void stop() { m_isRunning = false; }
 
     // 網路控制
+#ifndef GIRIGARA_PURE_CLIENT
     bool startServer(uint16_t port = 25565, size_t maxClients = 32);
+#endif
     bool connectToServer(const std::string& host, uint16_t port = 25565);
 
-#ifndef GIRIGARA_SERVER
+#if !defined(GIRIGARA_SERVER) && !defined(GIRIGARA_PURE_CLIENT)
     // 單機內建無頭伺服器分身（共用同一套 Girigara 引擎）
     void startIntegratedServer(uint16_t port = 25565, int tickRate = 20);
     void stopIntegratedServer();
@@ -77,6 +82,7 @@ public:
     SceneManager& getSceneManager() { return *m_sceneManager; }
     IResourceManager& getResources() { return *m_context->resources; }
     ENetNode* getNetwork() { return m_network.get(); }
+    NetworkSystem* getNetworkSystem() { return m_networkSystem.get(); }
 
 #ifndef GIRIGARA_SERVER
     SettingsRegistry& getSettings() { return *m_context->settings; }
@@ -88,23 +94,30 @@ public:
 #endif
 
 private:
+#ifndef GIRIGARA_PURE_CLIENT
     void initHeadlessSubsystems();
+    void runHeadlessLoop();
+#endif
+#ifndef GIRIGARA_SERVER
     void initGraphicalSubsystems();
     void initDevTools(float width, float height);
-    void runHeadlessLoop();
     void runGraphicalLoop();
+#endif
 
     GirigaraConfig m_config;
     bool m_isRunning{false};
 
     // 1. 全端共用核心與場景管理器
     std::unique_ptr<CoreContext> m_context;
+#ifndef GIRIGARA_PURE_CLIENT
     std::unique_ptr<ServerResourceManager> m_serverResources;
+#endif
     std::unique_ptr<SceneManager> m_sceneManager;
 
-    // 2. 網路層
+    // 2. 網路層（ENet 傳輸 + EventBus/SceneManager 路由器）
     std::unique_ptr<ENetContext> m_enetCtx;
     std::unique_ptr<ENetNode> m_network;
+    std::unique_ptr<NetworkSystem> m_networkSystem;
 
 #ifndef GIRIGARA_SERVER
     // 3. 圖形、多視窗預留、輸入、音訊與 UI 層
@@ -120,9 +133,11 @@ private:
     UIConsole* m_devConsole{nullptr};
     UISettingsMenu* m_devSettingsMenu{nullptr};
 
+#ifndef GIRIGARA_PURE_CLIENT
     // 單機開房的內建無頭引擎分身
     std::unique_ptr<Girigara> m_integratedServer;
     std::jthread m_integratedServerThread;
+#endif
 #endif
 };
 

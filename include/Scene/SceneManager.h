@@ -84,6 +84,9 @@ public:
     Scene* findSceneByTag(const std::string& tag) const;
     std::vector<SceneID> getMountedSceneIDs() const;
 
+    // 執行緒安全網路路由：將封包投遞至目標場景的收件匣
+    bool routeNetMessage(SceneID targetSceneId, SceneNetMessage msg) const;
+
     // ★ 向下相容單一主場景切換（自動清空舊場景並設為 primaryScene）
     template<typename T, typename... Args>
     void switchScene(Args&&... args) {

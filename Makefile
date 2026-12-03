@@ -27,13 +27,18 @@ COMMON_SRC = \
 	src/System/FileSystem.cpp \
 	src/Scene/Scene.cpp \
 	src/Scene/SceneManager.cpp \
+	src/World/Transform.cpp \
+	src/World/EchoSpirit.cpp \
+	src/World/Camera3D.cpp \
 	src/Resource/GpkArchive.cpp \
 	src/Girigara.cpp \
 	src/main.cpp
 
 # 2. 網路模組 (Net - 供 Client 用，Tool 不編譯)
 NET_SRC = \
-	src/Network/ENetNode.cpp
+	src/Network/ENetNode.cpp \
+	src/Network/NetworkProtocol.cpp \
+	src/Network/NetworkSystem.cpp
 
 # 3. 圖形與介面共用層 (GUI Common - 供 Client 用，Server 不編譯)
 GUI_COMMON_SRC = \
@@ -51,6 +56,7 @@ GUI_COMMON_SRC = \
 	src/ThirdParty/stb_image_impl.cpp \
 	src/Renderer/QuadMesh.cpp \
 	src/Renderer/UIRenderer.cpp \
+	src/Renderer/WorldRenderer.cpp \
 	src/UI/UIElement.cpp \
 	src/UI/UIContainer.cpp \
 	src/UI/UIPanel.cpp \
@@ -81,7 +87,7 @@ SERVER_SRC = \
 	src/Server/ServerConfig.cpp
 
 # 著色器 SPIR-V 編譯規則（確保執行前已產生最新 .spv）
-SPV_SHADERS = assets/shaders/ui.vert.spv assets/shaders/ui.frag.spv assets/shaders/console_bg.frag.spv
+SPV_SHADERS = assets/shaders/ui.vert.spv assets/shaders/ui.frag.spv assets/shaders/console_bg.frag.spv assets/shaders/world3d.vert.spv assets/shaders/world3d.frag.spv assets/shaders/sprite2d.vert.spv assets/shaders/sprite2d.frag.spv
 
 %.spv: %
 	glslc $< -o $@
@@ -101,10 +107,12 @@ ASSETS_DIR              = assets
 # --- [1] Linux 原生輸出路徑 (build/linux/) ---
 LINUX_OUT_DIR           = $(ROOT_BUILD_DIR)/linux
 LINUX_CLIENT_OBJ_DIR    = $(LINUX_OUT_DIR)/obj/Client
+LINUX_PURE_CLIENT_OBJ_DIR = $(LINUX_OUT_DIR)/obj/PureClient
 LINUX_SERVER_OBJ_DIR    = $(LINUX_OUT_DIR)/obj/Server
 LINUX_ENGINE_OBJ_DIR    = $(LINUX_OUT_DIR)/obj/Engine
 
 LINUX_TARGET            = $(LINUX_OUT_DIR)/projectGIRIGARA
+LINUX_PURE_CLIENT_TARGET = $(LINUX_OUT_DIR)/projectGIRIGARA_pure_client
 LINUX_SERVER_TARGET     = $(LINUX_OUT_DIR)/projectGIRIGARA_server
 LINUX_ENGINE_TARGET     = $(LINUX_OUT_DIR)/projectGIRIGARA_engine
 PACKAGE_LINUX           = $(LINUX_OUT_DIR)/ProjectGirigara_linux.tar.gz
@@ -183,6 +191,8 @@ WIN_NAT_SERVER_LDFLAGS = -lpthread -lenet -lws2_32 -lwinmm -lminiz
 # Linux
 LINUX_CLIENT_OBJS = $(patsubst src/%.cpp, $(LINUX_CLIENT_OBJ_DIR)/%.o, $(filter %.cpp, $(ALL_CLIENT_SRC))) \
                     $(patsubst src/%.c,   $(LINUX_CLIENT_OBJ_DIR)/%.o, $(filter %.c,   $(ALL_CLIENT_SRC)))
+LINUX_PURE_CLIENT_OBJS = $(patsubst src/%.cpp, $(LINUX_PURE_CLIENT_OBJ_DIR)/%.o, $(filter %.cpp, $(ALL_PURE_CLIENT_SRC))) \
+                         $(patsubst src/%.c,   $(LINUX_PURE_CLIENT_OBJ_DIR)/%.o, $(filter %.c,   $(ALL_PURE_CLIENT_SRC)))
 LINUX_SERVER_OBJS = $(patsubst src/%.cpp, $(LINUX_SERVER_OBJ_DIR)/%.o, $(filter %.cpp, $(ALL_SERVER_SRC)))
 LINUX_ENGINE_OBJS = $(patsubst src/%.cpp, $(LINUX_ENGINE_OBJ_DIR)/%.o, $(filter %.cpp, $(ALL_ENGINE_SRC))) \
                     $(patsubst src/%.c,   $(LINUX_ENGINE_OBJ_DIR)/%.o, $(filter %.c,   $(ALL_ENGINE_SRC)))
@@ -201,7 +211,7 @@ WIN_NAT_SERVER_OBJS = $(patsubst src/%.cpp, $(WIN_NAT_SERVER_OBJ_DIR)/%.o, $(fil
 WIN_NAT_ENGINE_OBJS = $(patsubst src/%.cpp, $(WIN_NAT_ENGINE_OBJ_DIR)/%.o, $(filter %.cpp, $(ALL_ENGINE_SRC))) \
                       $(patsubst src/%.c,   $(WIN_NAT_ENGINE_OBJ_DIR)/%.o, $(filter %.c,   $(ALL_ENGINE_SRC)))
 
-DEPS = $(LINUX_CLIENT_OBJS:.o=.d) $(LINUX_SERVER_OBJS:.o=.d) $(LINUX_ENGINE_OBJS:.o=.d) \
+DEPS = $(LINUX_CLIENT_OBJS:.o=.d) $(LINUX_PURE_CLIENT_OBJS:.o=.d) $(LINUX_SERVER_OBJS:.o=.d) $(LINUX_ENGINE_OBJS:.o=.d) \
        $(WIN_CROSS_CLIENT_OBJS:.o=.d) $(WIN_CROSS_SERVER_OBJS:.o=.d) $(WIN_CROSS_ENGINE_OBJS:.o=.d) \
        $(WIN_NAT_CLIENT_OBJS:.o=.d) $(WIN_NAT_SERVER_OBJS:.o=.d) $(WIN_NAT_ENGINE_OBJS:.o=.d)
 
@@ -213,7 +223,7 @@ all: linux-all win64-all
 # ==========================================
 # [1] Linux 原生建置流程 (build/linux/)
 # ==========================================
-linux-all: linux-client linux-server linux-engine copy_assets_linux package_linux
+linux-all: linux-client linux-pure-client linux-server linux-engine copy_assets_linux package_linux
 linux: linux-client copy_assets_linux package_linux
 
 linux-client: $(SPV_SHADERS) $(LINUX_TARGET)
@@ -228,6 +238,19 @@ $(LINUX_CLIENT_OBJ_DIR)/%.o: src/%.cpp
 $(LINUX_CLIENT_OBJ_DIR)/%.o: src/%.c
 	@mkdir -p $(dir $@)
 	$(CC) $(CFLAGS) -c $< -o $@
+
+linux-pure-client: $(SPV_SHADERS) $(LINUX_PURE_CLIENT_TARGET)
+$(LINUX_PURE_CLIENT_TARGET): $(LINUX_PURE_CLIENT_OBJS)
+	@mkdir -p $(dir $@)
+	$(CXX) $(LINUX_PURE_CLIENT_OBJS) -o $@ $(LINUX_LDFLAGS)
+
+$(LINUX_PURE_CLIENT_OBJ_DIR)/%.o: src/%.cpp
+	@mkdir -p $(dir $@)
+	$(CXX) $(CXXFLAGS) -DGIRIGARA_PURE_CLIENT -c $< -o $@
+
+$(LINUX_PURE_CLIENT_OBJ_DIR)/%.o: src/%.c
+	@mkdir -p $(dir $@)
+	$(CC) $(CFLAGS) -DGIRIGARA_PURE_CLIENT -c $< -o $@
 
 linux-server: $(LINUX_SERVER_TARGET)
 $(LINUX_SERVER_TARGET): $(LINUX_SERVER_OBJS)
@@ -505,7 +528,7 @@ else
 endif
 
 .PHONY: all \
-        linux-all linux linux-client linux-server linux-engine copy_assets_linux package_linux \
+        linux-all linux linux-client linux-pure-client linux-server linux-engine copy_assets_linux package_linux \
         win64-all win64 win64-client win64-server win64-engine copy_assets_win_cross package_win_cross \
         win64-native-all win64-native win64-native-client win64-native-server win64-native-engine \
         copy_assets_win_nat package_win_nat \

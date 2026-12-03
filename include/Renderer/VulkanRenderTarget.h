@@ -28,6 +28,7 @@ public:
     VulkanTexture& getTexture() { return m_texture; }
     const VulkanTexture& getTexture() const { return m_texture; }
     VkFormat getFormat() const { return m_format; }
+    VkFormat getDepthFormat() const { return m_depthFormat; }
     int getWidth() const { return m_width; }
     int getHeight() const { return m_height; }
 
@@ -42,10 +43,16 @@ private:
     int m_width = 0;
     int m_height = 0;
     VkFormat m_format;
+    VkFormat m_depthFormat = VK_FORMAT_D32_SFLOAT;
 
     VkImage m_image = VK_NULL_HANDLE;
     VmaAllocation m_allocation = VK_NULL_HANDLE;
     VkImageView m_imageView = VK_NULL_HANDLE;
+
+    VkImage m_depthImage = VK_NULL_HANDLE;
+    VmaAllocation m_depthAllocation = VK_NULL_HANDLE;
+    VkImageView m_depthImageView = VK_NULL_HANDLE;
+
     VulkanTexture m_texture;
 };
 

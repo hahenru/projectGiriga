@@ -1,6 +1,9 @@
 #include <Girigara.h>
+#if defined(GIRIGARA_SERVER)
 #include <Server/ServerConfig.h>
+#else
 #include <Scene/MainMenuScene.h>
+#endif
 
 
 int main() {

@@ -1,5 +1,6 @@
 #include <UI/UIViewport.h>
 #include <Renderer/UIRenderer.h>
+#include <Renderer/WorldRenderer.h>
 #include <Scene/SceneManager.h>
 #include <algorithm>
 
@@ -15,20 +16,20 @@ UIViewport::UIViewport(float x, float y, float width, float height,
     );
 }
 
-void UIViewport::renderSceneOffscreen(VkCommandBuffer cmd, SceneManager& sceneManager) {
+void UIViewport::renderSceneOffscreen(VkCommandBuffer cmd, SceneManager& sceneManager, WorldRenderer& worldRenderer) {
     if (!m_visible || !m_renderTarget || cmd == VK_NULL_HANDLE) return;
 
     int targetW = static_cast<int>(std::max(1.0f, getLocalWidth()));
     int targetH = static_cast<int>(std::max(1.0f, getLocalHeight()));
     m_renderTarget->resize(targetW, targetH);
 
-    // Pass 1：將指定 Scene 渲染進本視口的離屏 VkImage
+    // Pass 1：將指定 Scene 渲染進本視口的離屏 Color + Depth 畫布
     m_renderTarget->beginRendering(cmd, 0.07f, 0.09f, 0.13f);
 
     if (m_targetScene != 0) {
         if (Scene* scene = sceneManager.getScene(m_targetScene)) {
-            // 未來 Scene::renderWorld(cmd) 接通後在此錄製場景指令
-            scene->renderWorld();
+            float aspect = static_cast<float>(targetW) / static_cast<float>(targetH);
+            scene->renderWorld(cmd, worldRenderer, aspect);
         }
     }
 

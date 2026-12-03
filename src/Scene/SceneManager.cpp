@@ -86,6 +86,9 @@ void SceneManager::applyPendingOperations() {
 void SceneManager::stepSlot(SceneSlot& slot, float rawDt) {
     if (!slot.active || !slot.scene) return;
 
+    // 先在該場景自己的執行緒上安全消化所有已投遞的網路封包
+    slot.scene->drainNetMessages();
+
     if (slot.fixedTickRate <= 0) {
         // 變動步長模式（跟隨傳入的幀時間）
         slot.scene->getClock().advance(rawDt);
@@ -197,6 +200,17 @@ std::vector<SceneID> SceneManager::getMountedSceneIDs() const {
         if (slot) ids.push_back(slot->id);
     }
     return ids;
+}
+
+bool SceneManager::routeNetMessage(SceneID targetSceneId, SceneNetMessage msg) const {
+    std::lock_guard<std::mutex> scenesLock(m_scenesMutex);
+    for (const auto& slot : m_scenes) {
+        if (slot && slot->id == targetSceneId && slot->scene) {
+            slot->scene->enqueueNetMessage(std::move(msg));
+            return true;
+        }
+    }
+    return false;
 }
 
 Scene* SceneManager::getCurrentScene() const {

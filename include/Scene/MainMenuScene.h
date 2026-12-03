@@ -12,8 +12,7 @@ public:
 
     void onEnter() override;
     void onExit() override;
-    void update(float dt) override { (void)dt; }
-    void renderWorld() override {}
+    void update(const SceneClock& clock) override { Scene::update(clock); }
 
     // ★ 由此函式產出場景 UI 樹
     std::unique_ptr<UIContainer> createUI() override;

@@ -6,6 +6,7 @@
 #include <Scene/SceneManager.h>
 #include <UI/UIWindow.h>
 #include <UI/UIViewport.h>
+#include <Renderer/WorldRenderer.h>
 #include <vector>
 #include <memory>
 
@@ -19,7 +20,7 @@ public:
 
     void onEnter() override;
     void onExit() override;
-    void update(float dt) override;
+    void update(const SceneClock& clock) override;
 
     std::unique_ptr<UIContainer> createUI() override;
 
@@ -32,6 +33,7 @@ public:
 private:
     VulkanContext& m_vkCtx;
     UIRenderer& m_uiRenderer;
+    std::unique_ptr<WorldRenderer> m_worldRenderer;
     SceneID m_hostedGameSceneId = 0;
     std::vector<UIViewport*> m_activeViewports;
 };

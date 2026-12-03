@@ -1,6 +1,10 @@
 #include <Girigara.h>
+#ifndef GIRIGARA_PURE_CLIENT
 #include <Server/ServerConfig.h>
+#endif
+#ifndef GIRIGARA_SERVER
 #include <Scene/EngineScene.h>
+#endif
 #include <chrono>
 #include <thread>
 #include <cstdlib>
@@ -18,11 +22,15 @@ Girigara::Girigara(const GirigaraConfig& config)
 
 #ifdef GIRIGARA_SERVER
     m_config.headless = true;
+#elif defined(GIRIGARA_PURE_CLIENT)
+    m_config.headless = false;
 #endif
 
     if (m_config.headless) {
+#ifndef GIRIGARA_PURE_CLIENT
         m_context->logger->info("[Girigara] 引擎啟動中（無頭模式 / Headless）...");
         initHeadlessSubsystems();
+#endif
     } else {
 #ifndef GIRIGARA_SERVER
         m_context->logger->info("[Girigara] 引擎啟動中（圖形視窗模式）...");
@@ -34,7 +42,7 @@ Girigara::Girigara(const GirigaraConfig& config)
 }
 
 Girigara::~Girigara() {
-#ifndef GIRIGARA_SERVER
+#if !defined(GIRIGARA_SERVER) && !defined(GIRIGARA_PURE_CLIENT)
     stopIntegratedServer();
 #endif
 
@@ -42,10 +50,11 @@ Girigara::~Girigara() {
         m_context->logger->info("[Girigara] 正在關閉引擎與釋放子系統...");
     }
 
-    // 嚴格逆序釋放：先 UI 與場景，再網路與資源，最後硬體視窗與 CoreContext
+    // 嚴格逆序釋放：先 UI 與網路路由、場景，再網路底層與資源，最後硬體視窗與 CoreContext
 #ifndef GIRIGARA_SERVER
     m_uiManager.reset();
 #endif
+    m_networkSystem.reset();
     m_sceneManager.reset();
 
     m_network.reset();
@@ -59,10 +68,13 @@ Girigara::~Girigara() {
     m_glfw.reset();
 #endif
 
+#ifndef GIRIGARA_PURE_CLIENT
     m_serverResources.reset();
+#endif
     m_context.reset();
 }
 
+#ifndef GIRIGARA_PURE_CLIENT
 void Girigara::initHeadlessSubsystems() {
     m_serverResources = std::make_unique<ServerResourceManager>(*m_context->logger);
     m_context->resources = m_serverResources.get();
@@ -73,7 +85,14 @@ void Girigara::initHeadlessSubsystems() {
     }
 
     m_sceneManager = std::make_unique<SceneManager>(*m_context);
+
+    if (m_network) {
+        m_networkSystem = std::make_unique<NetworkSystem>(
+            *m_network, *m_context->eventBus, *m_sceneManager, *m_context->logger
+        );
+    }
 }
+#endif
 
 #ifndef GIRIGARA_SERVER
 void Girigara::initGraphicalSubsystems() {
@@ -107,8 +126,13 @@ void Girigara::initGraphicalSubsystems() {
     // 3. 載入預設字型（註：Shader 將於下一步改為載入 SPIR-V 與 VulkanPipeline）
     m_clientResources->loadFont("default", "./assets/font/NaikaiFont-Regular.ttf", 48);
 
-    // 4. 建立場景管理器
+    // 4. 建立場景管理器與網路路由器
     m_sceneManager = std::make_unique<SceneManager>(*m_context);
+    if (m_network) {
+        m_networkSystem = std::make_unique<NetworkSystem>(
+            *m_network, *m_context->eventBus, *m_sceneManager, *m_context->logger
+        );
+    }
 
     // 5. 建立純淨 UIManager，並依設定掛載內建開發者工具
     const float w = static_cast<float>(fbWidth);
@@ -185,17 +209,19 @@ void Girigara::initDevTools(float width, float height) {
 }
 #endif
 
+#ifndef GIRIGARA_PURE_CLIENT
 bool Girigara::startServer(uint16_t port, size_t maxClients) {
     if (!m_network) return false;
     return m_network->startServer(port, maxClients);
 }
+#endif
 
 bool Girigara::connectToServer(const std::string& host, uint16_t port) {
     if (!m_network) return false;
     return m_network->connectClient(host, port);
 }
 
-#ifndef GIRIGARA_SERVER
+#if !defined(GIRIGARA_SERVER) && !defined(GIRIGARA_PURE_CLIENT)
 void Girigara::startIntegratedServer(uint16_t port, int tickRate) {
     if (m_integratedServer) return;
 
@@ -225,7 +251,9 @@ void Girigara::stopIntegratedServer() {
 
 void Girigara::run() {
     if (m_config.headless) {
+#ifndef GIRIGARA_PURE_CLIENT
         runHeadlessLoop();
+#endif
     } else {
 #ifndef GIRIGARA_SERVER
         runGraphicalLoop();
@@ -233,6 +261,7 @@ void Girigara::run() {
     }
 }
 
+#ifndef GIRIGARA_PURE_CLIENT
 void Girigara::runHeadlessLoop() {
     m_isRunning = true;
     const int rate = (m_config.tickRate > 0) ? m_config.tickRate : 20;
@@ -249,6 +278,8 @@ void Girigara::runHeadlessLoop() {
         }
         m_context->eventBus->dispatchQueued();
         m_sceneManager->update(dt);
+        // 立即派發本幀場景 enqueue 的出站網路封包，降低 1 幀延遲
+        m_context->eventBus->dispatchQueued();
 
         auto elapsed = std::chrono::steady_clock::now() - now;
         if (elapsed < tickDuration) {
@@ -256,6 +287,7 @@ void Girigara::runHeadlessLoop() {
         }
     }
 }
+#endif
 
 #ifndef GIRIGARA_SERVER
 void Girigara::runGraphicalLoop() {
@@ -292,23 +324,23 @@ void Girigara::runGraphicalLoop() {
         }
         accumulator += frameTime;
 
-        // 1. 輪詢所有視窗事件與非同步事件佇列
+        // 1. 輪詢所有視窗事件、網路入站封包與非同步事件佇列
         for (auto& win : m_windows) {
             win->pollEvents();
         }
-        m_context->eventBus->dispatchQueued();
-
-        // 2. 網路輪詢
         if (m_network) {
             m_network->poll(0);
         }
+        m_context->eventBus->dispatchQueued();
 
-        // 3. 固定步長邏輯更新（30Hz 開發模式下每幀會連續步進 4 次，物理速度不變）
+        // 2. 固定步長邏輯更新（30Hz 開發模式下每幀會連續步進 4 次，物理速度不變）
         while (accumulator >= logicStepDuration) {
             m_sceneManager->update(fixedLogicDt);
             m_uiManager->update(fixedLogicDt);
             accumulator -= logicStepDuration;
         }
+        // 立即派發本幀剛產生的出站網路封包
+        m_context->eventBus->dispatchQueued();
 
         // 4. 畫面渲染（多視窗 Vulkan 雙階段 Dynamic Rendering 管線）
         for (size_t i = 0; i < m_windows.size(); ++i) {

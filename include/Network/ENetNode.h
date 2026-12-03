@@ -9,6 +9,12 @@
 
 class LoggerSystem;
 
+enum class NetRole {
+    None,
+    Server,
+    Client
+};
+
 class ENetNode {
 public:
     using OnConnectCallback    = std::function<void(uint32_t peerId)>;
@@ -43,9 +49,11 @@ public:
     void setOnDisconnect(OnDisconnectCallback cb) { m_onDisconnect = std::move(cb); }
     void setOnReceive(OnReceiveCallback cb) { m_onReceive = std::move(cb); }
     uint16_t getBoundPort() const;
+    NetRole getRole() const noexcept { return m_role; }
 
 private:
     ENetHost* m_host{nullptr};
+    NetRole m_role{NetRole::None};
     std::vector<ENetPeer*> m_peers; // 簡單的索引表管理 Peer
 	LoggerSystem& m_logger;
 

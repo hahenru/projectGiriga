@@ -22,24 +22,40 @@
 - **圖形與渲染架構（純 Vulkan 1.3，已完全移除 OpenGL / GLAD）**：
   - **核心層**：`GlfwContext`（`GLFW_NO_API`）+ `VulkanContext`（透過 `vk-bootstrap` 初始化 Vulkan 1.3，啟用 `dynamicRendering` 與 `synchronization2`，採 `defer_surface_initialization()` 支援多視窗，Present Queue 共用 Graphics Queue）+ **VMA**（`vk_mem_alloc.h`）管理顯存緩衝區與貼圖。
   - **數學庫**：**GLM**（強制定義 `GLM_FORCE_RADIANS` 與 `GLM_FORCE_DEPTH_ZERO_TO_ONE`，對齊 Vulkan 左上原點與 `[0, 1]` 深度範圍）。
-  - **著色器管線**：純 Vulkan GLSL 450 + 48-byte `UIPushConstants` + Combined Image Sampler，透過 `glslc` 編譯為 SPIR-V（`assets/shaders/*.spv`）；舊 OpenGL `Shader` 類別已完全移除。
-  - **雙階段渲染與離屏視口**：`WindowManager` 管理獨立 `VkSurfaceKHR` 與 `VkSwapchainKHR`，主迴圈分為 **Pass 1**（`beginCommandBuffer` 後由 `EngineScene` 呼叫各 `UIViewport::renderSceneOffscreen` 渲染至 `VulkanRenderTarget`）與 **Pass 2**（`beginSwapchainRendering` 後由 `UIManager::render` 合成所有 `UIWindow` 與全螢幕 UI，最後 `endFrame` 提交呈現）。
-  - **文字與圖片懶上傳**：`TextTexture` 僅在 CPU 端烘焙單通道點陣與維護 `m_revision`，由 `UIRenderer` 依 `revision` 自動懶上傳並快取至 GPU `VulkanTexture`。
+  - **著色器管線**：純 Vulkan GLSL 450，透過 `glslc` 編譯為 SPIR-V（`assets/shaders/*.spv`），包含 UI 管線（`ui.vert/frag`、`console_bg.frag`，48-byte `UIPushConstants`）、3D 世界管線（`world3d.vert/frag`，128-byte `World3DPushConstants`）與 2D Sprite 管線（`sprite2d.vert/frag`，96-byte `Sprite2DPushConstants`，支援 UV 裁切與 Alpha 混合）。
+  - **雙階段渲染與離屏視口**：`WindowManager` 管理獨立 `VkSurfaceKHR` 與 `VkSwapchainKHR`，主迴圈分為 **Pass 1**（`beginCommandBuffer` 後由 `EngineScene` 呼叫各 `UIViewport::renderSceneOffscreen` 渲染至含 `VK_FORMAT_D32_SFLOAT` 深度緩衝的 `VulkanRenderTarget`）與 **Pass 2**（`beginSwapchainRendering` 後由 `UIManager::render` 合成所有 `UIWindow` 與全螢幕 UI，最後 `endFrame` 提交呈現）。
+  - **文字與圖片懶上傳**：`TextTexture` 僅在 CPU 端烘焙單通道點陣與維護 `m_revision`，由 `UIRenderer` 依 `revision` 自動懶上傳並快取至 GPU `VulkanTexture`；`WorldRenderer` 亦支援 `ImageResource` 自動懶上傳與熱重載。
 - **建置系統**：純 GNU `Makefile`（不使用 CMake），`include/` 與 `src/` 嚴格 1:1 目錄對齊。
 - **分流建置目標**：
   - `projectGIRIGARA`：預設整合版 Client（含本機 Server 能力）。
-  - `Pure Client`：僅連線遠端，無 Server 模組。
+  - `projectGIRIGARA_pure_client`：純客戶端（定義 `GIRIGARA_PURE_CLIENT`，`make linux-pure-client`，零 Server 模組與無頭分身依賴，僅連線遠端伺服器）。
   - `projectGIRIGARA_server`：無頭伺服器（定義 `GIRIGARA_SERVER`，零視窗、零音訊、零 Vulkan、零 `SettingsRegistry` 依賴，讀取自動生成的 `server.cfg`）。
-  - `projectGIRIGARA_engine`：獨立遊戲引擎編輯器工作區入口（`src/engine_main.cpp` + `EngineScene`），支援在 `UIWindow` 中內嵌即時離屏渲染的 `UIViewport` 視口與 `~` 鍵喚出 `UIConsole`。
+  - `projectGIRIGARA_engine`：獨立遊戲引擎編輯器工作區入口（`src/engine_main.cpp` + `EngineScene`），支援在 `UIWindow` 中內嵌即時離屏 3D/2D 渲染的 `UIViewport` 視口與 `~` 鍵喚出 `UIConsole`。
 - **開發與發版環境**：Fedora Linux (KDE Plasma on Wayland, HiDPI) 與 Windows 原生 MinGW-w64，支援 Linux 端交叉編譯 Windows 版與 Flatpak (`com.hahenru.girigara`) / RPM 打包。
-- **專案架構設計** : 絕不使用 ECS 架構，盡可能使用傳統 OOP。
+- **專案架構設計** : 絕不使用 ECS 架構，盡可能使用傳統 OOP；並以「**Server 權威計算、Client 純輸入與顯示**」為雙端分離原則。
 
 ## 3. 現有核心系統
+- **世界物件與雙模投影 (`World/` + `Scene/`)**：
+  - `Transform`：3D 空間變換資料結構（`glm::vec3` 位移/縮放 + 四元數 `glm::quat` 旋轉 + Dirty Flag 矩陣快取），零圖形依賴，Client / Server 共用。
+  - `EchoSpirit`：純 OOP 遊戲物件基類（繼承 `Identifiable`），支援 RAII 父子階層世界矩陣繼承、安全延遲生成/銷毀（`Scene::spawnSpirit<T>()` / `destroy()` / `flushSpiritLifecycle()`），並原生綁定 `SceneClock::groupScales` 局部時間倍率。
+  - `Camera3D`：繼承 `EchoSpirit`，支援 3D `Perspective`（`perspectiveRH_ZO` + Vulkan Y 翻轉）與純 2D `Orthographic`（`orthoRH_ZO` + `screenToWorld2D`）兩種投影模式。
+  - `WorldRenderer`：整合 3D Mesh 管線（深度測試 + 背面剔除 + 簡易半球/方向光）與 2D Sprite 管線（Z 軸圖層深度 + UV 裁切 + Alpha 混合），同一渲染批次內自動切換。
+- **網路與多場景路由 (`Network/`)**：
+  - `ENetNode`：純底層傳輸封裝（`NetRole::Server` / `Client`）。
+  - `NetworkProtocol`：24-byte 顯式 Little-Endian 可擴展線格式標頭（含 `magic`、`version`、`headerSize`、`flags`、`msgType`、`sequence`、`targetSceneId`、`payloadSize`）與可選 TLV 擴展段。
+  - `NetworkSystem`：橋接 `ENetNode` ↔ `EventBus` ↔ `SceneManager`，維護多對多 `Peer ↔ SceneID` 路由表；入站依 `targetSceneId` 投遞至 `EventBus` 或各 `Scene` 專屬的執行緒安全收件匣（`Scene::enqueueNetMessage` / `drainNetMessages`），出站由各執行緒透過 `EventBus::enqueue(NetSendPacketEvent / NetBroadcastPacketEvent)` 安全發送。
 - **UI 系統 (`UIManager` + `UIFactory`)**：
   - 支援像素與百分比定位（`xPercent`, `yPercent`, `wPercent`, `hPercent`）以適應 HiDPI 與視窗縮放。
   - 內建元件：`Panel`、`Text`（UTF-8/UTF-32 轉碼）、`Button`（含冷卻與鎖定狀態）、`InputField`、`Window`（可拖曳獨立視口容器）、`Viewport`（`UIViewport` 離屏渲染畫布）、`VerticalLayout`、`HorizontalLayout`、`SlantedLayout`、`ScrollView`、`UIConsole`（動態氣泡 `console_bg.frag.spv`）、`UISettingsMenu`（由 `SettingsRegistry` 驅動）。
 - **Console 指令系統 (`ConsoleSystem`)**：純 C++ 指令註冊表（`registerCommand` / `unregisterCommand`，內建 `clear` 與 `help`）。
 
-## 4. 協作輸出規範
+## 4. 當前待補齊的核心缺口
+- **雙端狀態同步實戰**：建立 `EchoSpirit` 快照序列化（`MsgType::SpiritSnapshot`）與輸入指令（`MsgType::InputCommand`），加上 Client 端平滑插值與 `Pure Client` 外部連線設定（`client.cfg` / 連線 UI）。
+- **輸入系統升級（Multi-Seat / Raw Input）**：在輸入事件中加入 `deviceId` / `seatId` / `windowId`，提供持續按鍵查詢（`isKeyDown`）與 Action Mapping，並逐步將剩餘 `GLFW_KEY_*` 抽離至 `InputCode` 與作業系統 Raw Input 後端；補上 `UIViewport` 局部座標與鍵盤焦點轉發。
+- **3D/2D 內容與物理層**：高度圖地形（`TerrainData`，Server/Client 共用）或 `.obj`/`.gltf` 模型載入器、碰撞與物理系統（AABB/Sphere/Raycast 或串接物理庫）、材質/多光源/紋理 3D 著色器、2D 幀動畫。
+- **編輯器與 UI 完善**：`EngineScene` 的 Hierarchy 物件樹、Inspector 屬性檢視器、Play/Pause 工具列與場景序列化；UI 右鍵選單、Slider/Checkbox、自訂游標與 200% HiDPI `UIWindow` 拖曳修復；`AudioSystem` 分軌音量與 `SettingsRegistry` 聯動。
+- **跨平台與工程品質**：`Makefile` 補齊 Win64 Cross/Native 的 `pure-client` 目標、多視窗副視窗渲染（解除 `Girigara.cpp` `if (i == 0)` 限制）。
+
+## 5. 協作輸出規範
 - 修改既有檔案時請直接提供精準的局部修改區塊或完整函式，避免每次貼出整份數百行無關程式碼，並嚴格對齊上述架構與命名風格。
 - 如果有需要特定功能或是函數，請不要瞎猜，應當請螢幕前的人類使用 `make map` 產生一個完整的 C++ 函數簽名地圖，內涵函數簽名和所在位置以及每一個檔案的依賴。

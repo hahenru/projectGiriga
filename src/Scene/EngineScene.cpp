@@ -6,7 +6,10 @@
 #include <algorithm>
 
 EngineScene::EngineScene(CoreContext& ctx, SceneManager& sceneMgr, VulkanContext& vkCtx, UIRenderer& uiRenderer)
-: Scene(ctx, sceneMgr), m_vkCtx(vkCtx), m_uiRenderer(uiRenderer) {
+: Scene(ctx, sceneMgr),
+  m_vkCtx(vkCtx),
+  m_uiRenderer(uiRenderer),
+  m_worldRenderer(std::make_unique<WorldRenderer>(vkCtx)) {
     setName("EngineWorkspace");
 }
 
@@ -30,7 +33,8 @@ void EngineScene::onExit() {
     }
 }
 
-void EngineScene::update(float /*dt*/) {
+void EngineScene::update(const SceneClock& clock) {
+    Scene::update(clock);
     // 未來可在此處理編輯器快捷鍵、工具列狀態同步或 Gizmo 操作
 }
 
@@ -74,10 +78,11 @@ UIViewport* EngineScene::openViewportWindow(UIContainer& root, const std::u32str
     return viewport;
                                             }
 
-                                            void EngineScene::renderViewportsOffscreen(VkCommandBuffer cmd) {
-                                                for (UIViewport* vp : m_activeViewports) {
-                                                    if (vp && vp->isVisible()) {
-                                                        vp->renderSceneOffscreen(cmd, m_manager);
-                                                    }
-                                                }
-                                            }
+void EngineScene::renderViewportsOffscreen(VkCommandBuffer cmd) {
+    if (!m_worldRenderer) return;
+    for (UIViewport* vp : m_activeViewports) {
+        if (vp && vp->isVisible()) {
+            vp->renderSceneOffscreen(cmd, m_manager, *m_worldRenderer);
+        }
+    }
+}

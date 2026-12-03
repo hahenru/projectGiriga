@@ -7,6 +7,7 @@
 #include <memory>
 
 class UIRenderer;
+class WorldRenderer;
 
 class UIViewport : public UIElement {
 public:
@@ -17,7 +18,7 @@ public:
     void setTargetScene(SceneID sceneId) { m_targetScene = sceneId; }
     SceneID getTargetScene() const { return m_targetScene; }
 
-    void renderSceneOffscreen(VkCommandBuffer cmd, SceneManager& sceneManager);
+    void renderSceneOffscreen(VkCommandBuffer cmd, SceneManager& sceneManager, WorldRenderer& worldRenderer);
     void render(UIRenderer& renderer) override;
 
     bool handleMouseMove(double x, double y) override;
