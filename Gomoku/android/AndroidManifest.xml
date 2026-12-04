@@ -11,6 +11,10 @@
 
     <!-- 允許遊戲中保持螢幕恆亮（禁止螢幕暗下） -->
     <uses-permission android:name="android.permission.WAKE_LOCK" />
+    <!-- 區域網路多人對戰與 UPnP NAT 鑿洞權限 -->
+    <uses-permission android:name="android.permission.INTERNET" />
+    <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
+    <uses-permission android:name="android.permission.CHANGE_WIFI_MULTICAST_STATE" />
 
     <!-- Vulkan 1.3 硬體需求 -->
     <uses-feature
@@ -22,11 +26,12 @@
         android:label="Gomoku"
         android:allowBackup="true"
         android:debuggable="true"
-        android:hasCode="false">
+        android:hasCode="true">
 
         <activity
-            android:name="android.app.NativeActivity"
+            android:name="com.hahenru.gomoku.GomokuActivity"
             android:exported="true"
+            android:launchMode="singleTask"
             android:screenOrientation="landscape"
             android:configChanges="orientation|keyboardHidden|screenSize|screenLayout|smallestScreenSize">
 
@@ -37,6 +42,27 @@
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />
                 <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+
+            <!-- 自訂深度連結：gomaru://knockthedoor?ip=192.168.1.50&port=25565 -->
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data
+                    android:scheme="gomaru"
+                    android:host="knockthedoor" />
+            </intent-filter>
+
+            <!-- HTTPS 深度連結（不啟用 autoVerify，交由系統讓使用者選擇開啟方式）：https://gomoku.hahenru.com/join?ip=...&port=... -->
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data
+                    android:scheme="https"
+                    android:host="gomoku.hahenru.com"
+                    android:pathPrefix="/join" />
             </intent-filter>
         </activity>
     </application>

@@ -6,6 +6,10 @@
 #include <string>
 #include <vector>
 #include <thread>
+#include <atomic>
+#include <mutex>
+#include <condition_variable>
+#include <type_traits>
 #include <cstdint>
 
 #include <Core/Export.h>
@@ -56,15 +60,47 @@ struct GirigaraConfig {
 
 class GIRIGARA_API Girigara {
 public:
+    // 狀態模式輕量建構標籤：讓繼承自 Girigara 的迴圈狀態物件不重複初始化硬體子系統
+    struct StateTag {};
+
     explicit Girigara(const GirigaraConfig& config = GirigaraConfig{});
-    ~Girigara();
+    Girigara(Girigara&& other) noexcept;
+    Girigara& operator=(Girigara&& other) noexcept;
+    virtual ~Girigara();
 
     Girigara(const Girigara&) = delete;
     Girigara& operator=(const Girigara&) = delete;
 
-    // 啟動引擎主迴圈
+    // 狀態轉換：以移動建構直接轉移所有核心子系統至下一個狀態，並清空目前狀態
+    template <typename NextStateT, typename... Args>
+    NextStateT transitionTo(Args&&... args) && {
+        static_assert(std::is_base_of_v<Girigara, NextStateT>, "Next state must inherit from class Girigara");
+        return NextStateT(std::move(*this), std::forward<Args>(args)...);
+    }
+
+    bool isMovedFrom() const noexcept { return m_isMovedFrom; }
+
+    // 啟動引擎主迴圈（依當前掛載的狀態或子類實作執行）
     void run();
-    void stop() { m_isRunning = false; }
+    void stop();
+
+    // 狀態模式：動態切換主迴圈運作狀態（所有狀態皆繼承自 class Girigara）
+    void setLoopState(std::unique_ptr<Girigara> state);
+
+    template <typename StateT, typename... Args>
+    StateT* setLoopState(Args&&... args) {
+        static_assert(std::is_base_of_v<Girigara, StateT>, "Loop state must inherit from class Girigara");
+        auto state = std::make_unique<StateT>(StateTag{}, std::forward<Args>(args)...);
+        StateT* raw = state.get();
+        setLoopState(std::move(state));
+        return raw;
+    }
+
+    Girigara* getLoopState() const noexcept { return m_loopState.get(); }
+    virtual const char* getLoopStateName() const noexcept { return "Loop_even_matter_what_happens"; }
+
+    // 跨執行緒喚醒處於事件阻塞模式（Until_the_Echo_Response）的主迴圈
+    void requestWakeup();
 
     // 網路控制
 #ifndef GIRIGARA_PURE_CLIENT
@@ -109,6 +145,30 @@ public:
     KeyboardSystem* getKeyboard() { return m_keyboard.get(); }
 #endif
 
+protected:
+    // 供狀態子類（Loop_even_matter_what_happens / Until_the_Echo_Response）建構輕量狀態實體
+    explicit Girigara(StateTag) noexcept;
+
+    // 狀態模式核心入口：由子類覆寫實際主迴圈行為，操作傳入的主迴圈持有者 host
+    virtual void runLoop(Girigara& host);
+    // 移動建構將狀態轉移給下一個 Girigara 子類前呼叫（供子類先安全停止背景執行緒）
+    virtual void onBeforeMoveOut() noexcept {}
+
+    // 供狀態子類調用的主迴圈基礎積木
+    bool isRunning() const noexcept { return m_isRunning.load(std::memory_order_acquire); }
+    bool isStateSwitchPending() const noexcept { return m_stateSwitchPending.load(std::memory_order_acquire); }
+    bool isHeadlessMode() const noexcept { return m_config.headless; }
+    const GirigaraConfig& getConfig() const noexcept { return m_config; }
+
+    static bool shouldContinueLoop(const Girigara& host);
+    static void pollHostInputsAndNetwork(Girigara& host, int networkPollTimeoutMs = 0);
+    static void waitHostForEventsOrWakeup(Girigara& host, double timeoutSeconds);
+    static void stepHostLogic(Girigara& host, float dt);
+    static void renderHostWindows(Girigara& host);
+    static bool consumeHostWakeup(Girigara& host) noexcept;
+    static bool hasHostPendingUIWork(const Girigara& host) noexcept;
+    static void runContinuousLoop(Girigara& host);
+
 private:
 #ifndef GIRIGARA_PURE_CLIENT
     void initHeadlessSubsystems();
@@ -120,8 +180,22 @@ private:
     void runGraphicalLoop();
 #endif
 
+    void rebindAfterMove() noexcept;
+    void shutdownSubsystems() noexcept;
+
     GirigaraConfig m_config;
-    bool m_isRunning{false};
+    bool m_isStateProxy{false};
+    bool m_isMovedFrom{false};
+    std::atomic<bool> m_isRunning{false};
+    std::atomic<bool> m_stateSwitchPending{false};
+    std::atomic<bool> m_wakeupRequested{false};
+    mutable std::mutex m_wakeupMutex;
+    std::condition_variable m_wakeupCv;
+
+    // 狀態模式：目前生效與待切換的主迴圈狀態（皆繼承自 Girigara）
+    mutable std::mutex m_stateMutex;
+    std::unique_ptr<Girigara> m_loopState;
+    std::unique_ptr<Girigara> m_pendingLoopState;
 
     // 1. 全端共用核心與場景管理器
     std::unique_ptr<CoreContext> m_context;

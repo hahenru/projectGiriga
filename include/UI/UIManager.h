@@ -53,6 +53,7 @@ public:
     void onWindowResize(float width, float height);
     void update(float dt);
     void render(VkCommandBuffer cmd);
+    bool hasDyingSceneUI() const noexcept { return !m_dyingSceneUI.empty(); }
 	UIRenderer& getRenderer() { return m_renderer; }
 
     IResourceManager& getResources() { return m_resources; }

@@ -116,6 +116,7 @@ void ENetNode::send(uint32_t peerId, uint8_t channel, const void* data, size_t s
     enet_uint32 flags = reliable ? ENET_PACKET_FLAG_RELIABLE : 0;
     ENetPacket* packet = enet_packet_create(data, size, flags);
     enet_peer_send(m_peers[peerId], channel, packet);
+    enet_host_flush(m_host);
 }
 
 void ENetNode::broadcast(uint8_t channel, const void* data, size_t size, bool reliable) {
@@ -124,4 +125,5 @@ void ENetNode::broadcast(uint8_t channel, const void* data, size_t size, bool re
     enet_uint32 flags = reliable ? ENET_PACKET_FLAG_RELIABLE : 0;
     ENetPacket* packet = enet_packet_create(data, size, flags);
     enet_host_broadcast(m_host, channel, packet);
+    enet_host_flush(m_host);
 }

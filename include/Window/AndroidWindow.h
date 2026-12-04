@@ -36,6 +36,8 @@ public:
     void requestClose() noexcept { m_shouldClose = true; }
     void setRebuildWindowOnResume(bool rebuild) noexcept { m_rebuildOnResume = rebuild; }
     void setPollCallback(std::function<void()> callback) { m_pollCallback = std::move(callback); }
+    void setWaitCallback(std::function<void(int)> callback) { m_waitCallback = std::move(callback); }
+    void setWakeCallback(std::function<void()> callback) { m_wakeCallback = std::move(callback); }
 
     // Android 原生輸入事件轉發至 EventBus（受 InputKillSwitch 總開關控制）
     int32_t handleInputEvent(const AInputEvent* event);
@@ -43,6 +45,19 @@ public:
     bool shouldClose() const override { return m_shouldClose; }
     void pollEvents() const override {
         if (m_pollCallback) m_pollCallback();
+    }
+    void waitEvents(double timeoutSeconds = -1.0) const override {
+        if (m_waitCallback) {
+            const int timeoutMs = (timeoutSeconds < 0.0)
+                ? -1
+                : static_cast<int>(timeoutSeconds * 1000.0);
+            m_waitCallback(timeoutMs);
+        } else if (m_pollCallback) {
+            m_pollCallback();
+        }
+    }
+    void postEmptyEvent() const override {
+        if (m_wakeCallback) m_wakeCallback();
     }
     bool isWindowFocused() const override { return m_windowFocused; }
     bool hasRenderSurface() const override { return m_surface != VK_NULL_HANDLE && !m_headlessSuspended; }
@@ -76,6 +91,8 @@ private:
     LoggerSystem& m_logger;
     const InputKillSwitch* m_killSwitch = nullptr;
     std::function<void()> m_pollCallback;
+    std::function<void(int)> m_waitCallback;
+    std::function<void()> m_wakeCallback;
 
     bool m_rebuildOnResume = true;
     bool m_hasInitializedOnce = false;

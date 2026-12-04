@@ -96,7 +96,7 @@ bool deserializePacket(const uint8_t* rawData,
     h.flags         = readU16LE(rawData + 4);
     h.msgType       = readU16LE(rawData + 6);
     h.sequence      = readU32LE(rawData + 8);
-    h.targetSceneId = readU64LE(rawData + 16);
+    h.targetSceneId = readU64LE(rawData + 12);
     h.payloadSize   = readU32LE(rawData + 20);
 
     if (h.magic != kMagic) return false;

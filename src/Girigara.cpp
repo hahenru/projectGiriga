@@ -13,6 +13,9 @@
 
 namespace fs = std::filesystem;
 
+Girigara::Girigara(StateTag) noexcept
+    : m_isStateProxy(true) {}
+
 Girigara::Girigara(const GirigaraConfig& config)
     : m_config(config),
       m_context(std::make_unique<CoreContext>()) {
@@ -22,6 +25,12 @@ Girigara::Girigara(const GirigaraConfig& config)
 #elif defined(GIRIGARA_PURE_CLIENT)
     m_config.headless = false;
 #endif
+
+    if (m_context && m_context->eventBus) {
+        m_context->eventBus->setEnqueueWakeupCallback([this]() {
+            requestWakeup();
+        });
+    }
 
     if (m_config.headless) {
 #ifndef GIRIGARA_PURE_CLIENT
@@ -38,7 +47,145 @@ Girigara::Girigara(const GirigaraConfig& config)
     m_context->logger->info("[Girigara] 引擎核心就緒。");
 }
 
-Girigara::~Girigara() {
+Girigara::Girigara(Girigara&& other) noexcept {
+    // 移動前通知舊狀態停止其專屬背景執行緒（例如 Until_the_Echo_Response 的定時線程）
+    other.onBeforeMoveOut();
+    other.m_isRunning.store(false, std::memory_order_release);
+
+    m_config = std::move(other.m_config);
+    m_isStateProxy = other.m_isStateProxy;
+    m_isMovedFrom = other.m_isMovedFrom;
+
+    m_context = std::move(other.m_context);
+#ifndef GIRIGARA_PURE_CLIENT
+    m_serverResources = std::move(other.m_serverResources);
+#endif
+    m_sceneManager = std::move(other.m_sceneManager);
+
+    m_enetCtx = std::move(other.m_enetCtx);
+    m_network = std::move(other.m_network);
+    m_networkSystem = std::move(other.m_networkSystem);
+
+#ifndef GIRIGARA_SERVER
+#ifndef __ANDROID__
+    m_glfw = std::move(other.m_glfw);
+#endif
+    m_vkCtx = std::move(other.m_vkCtx);
+    m_windows = std::move(other.m_windows);
+    m_keyboard = std::move(other.m_keyboard);
+    m_audio = std::move(other.m_audio);
+    m_clientResources = std::move(other.m_clientResources);
+    m_uiManager = std::move(other.m_uiManager);
+    m_devConsole = other.m_devConsole;
+    m_devSettingsMenu = other.m_devSettingsMenu;
+    other.m_devConsole = nullptr;
+    other.m_devSettingsMenu = nullptr;
+
+#ifndef GIRIGARA_PURE_CLIENT
+    m_integratedServer = std::move(other.m_integratedServer);
+    m_integratedServerThread = std::move(other.m_integratedServerThread);
+#endif
+#endif
+
+    // 清空舊狀態，避免舊物件解構時重複釋放或觸及資源
+    {
+        std::lock_guard<std::mutex> lock(other.m_stateMutex);
+        other.m_pendingLoopState.reset();
+        other.m_loopState.reset();
+    }
+    other.m_isMovedFrom = true;
+
+    if (!m_isStateProxy && !m_isMovedFrom) {
+        rebindAfterMove();
+    }
+}
+
+Girigara& Girigara::operator=(Girigara&& other) noexcept {
+    if (this == &other) return *this;
+
+    shutdownSubsystems();
+
+    other.onBeforeMoveOut();
+    other.m_isRunning.store(false, std::memory_order_release);
+
+    m_config = std::move(other.m_config);
+    m_isStateProxy = other.m_isStateProxy;
+    m_isMovedFrom = other.m_isMovedFrom;
+
+    m_context = std::move(other.m_context);
+#ifndef GIRIGARA_PURE_CLIENT
+    m_serverResources = std::move(other.m_serverResources);
+#endif
+    m_sceneManager = std::move(other.m_sceneManager);
+
+    m_enetCtx = std::move(other.m_enetCtx);
+    m_network = std::move(other.m_network);
+    m_networkSystem = std::move(other.m_networkSystem);
+
+#ifndef GIRIGARA_SERVER
+#ifndef __ANDROID__
+    m_glfw = std::move(other.m_glfw);
+#endif
+    m_vkCtx = std::move(other.m_vkCtx);
+    m_windows = std::move(other.m_windows);
+    m_keyboard = std::move(other.m_keyboard);
+    m_audio = std::move(other.m_audio);
+    m_clientResources = std::move(other.m_clientResources);
+    m_uiManager = std::move(other.m_uiManager);
+    m_devConsole = other.m_devConsole;
+    m_devSettingsMenu = other.m_devSettingsMenu;
+    other.m_devConsole = nullptr;
+    other.m_devSettingsMenu = nullptr;
+
+#ifndef GIRIGARA_PURE_CLIENT
+    m_integratedServer = std::move(other.m_integratedServer);
+    m_integratedServerThread = std::move(other.m_integratedServerThread);
+#endif
+#endif
+
+    {
+        std::lock_guard<std::mutex> lock(other.m_stateMutex);
+        other.m_pendingLoopState.reset();
+        other.m_loopState.reset();
+    }
+    other.m_isMovedFrom = true;
+
+    if (!m_isStateProxy && !m_isMovedFrom) {
+        rebindAfterMove();
+    }
+    return *this;
+}
+
+void Girigara::rebindAfterMove() noexcept {
+    if (m_context && m_context->eventBus) {
+        m_context->eventBus->setEnqueueWakeupCallback([this]() {
+            requestWakeup();
+        });
+    }
+#ifndef GIRIGARA_SERVER
+    for (auto& win : m_windows) {
+        if (win) {
+            win->setInputKillSwitch(&m_config.inputKillSwitch);
+        }
+    }
+#endif
+}
+
+void Girigara::shutdownSubsystems() noexcept {
+    if (m_isStateProxy || m_isMovedFrom) {
+        return;
+    }
+
+    stop();
+    {
+        std::lock_guard<std::mutex> lock(m_stateMutex);
+        m_pendingLoopState.reset();
+        m_loopState.reset();
+    }
+    if (m_context && m_context->eventBus) {
+        m_context->eventBus->setEnqueueWakeupCallback(nullptr);
+    }
+
 #if !defined(GIRIGARA_SERVER) && !defined(GIRIGARA_PURE_CLIENT)
     stopIntegratedServer();
 #endif
@@ -50,6 +197,8 @@ Girigara::~Girigara() {
     // 嚴格逆序釋放：先 UI 與網路路由、場景，再網路底層與資源，最後硬體視窗與 CoreContext
 #ifndef GIRIGARA_SERVER
     m_uiManager.reset();
+    m_devConsole = nullptr;
+    m_devSettingsMenu = nullptr;
 #endif
     m_networkSystem.reset();
     m_sceneManager.reset();
@@ -71,6 +220,11 @@ Girigara::~Girigara() {
     m_serverResources.reset();
 #endif
     m_context.reset();
+    m_isMovedFrom = true;
+}
+
+Girigara::~Girigara() {
+    shutdownSubsystems();
 }
 
 #ifndef GIRIGARA_PURE_CLIENT
@@ -183,43 +337,46 @@ void Girigara::initDevTools(float width, float height) {
     m_devConsole->setName("InGameConsole");
     m_devConsole->setVisible(false);
 
-    // ~ 鍵：切換開發者 Console
-    m_keyboard->registerShortcut(InputCode::KeyGraveAccent, 0, [this]() {
-        if (!m_devConsole) return;
-        bool next = !m_devConsole->isVisible();
-        m_devConsole->setVisible(next);
-        if (next) {
-            m_uiManager->bringOverlayToFront(m_devConsole);
-            if (auto* input = m_devConsole->getInputField()) {
-                input->setFocused(true);
+    // ~ 鍵：切換開發者 Console（捕獲堆積指標而非 this，確保 Girigara 移動建構切換狀態後仍完全有效）
+    m_keyboard->registerShortcut(InputCode::KeyGraveAccent, 0,
+        [console = m_devConsole, ui = m_uiManager.get()]() {
+            if (!console || !ui) return;
+            bool next = !console->isVisible();
+            console->setVisible(next);
+            if (next) {
+                ui->bringOverlayToFront(console);
+                if (auto* input = console->getInputField()) {
+                    input->setFocused(true);
+                }
+            } else {
+                ui->getRootUI().setFocusedElement(nullptr);
+                if (auto* input = console->getInputField()) {
+                    input->setFocused(false);
+                }
             }
-        } else {
-            m_uiManager->getRootUI().setFocusedElement(nullptr);
-            if (auto* input = m_devConsole->getInputField()) {
-                input->setFocused(false);
-            }
-        }
-    });
+        });
 
     // ESC 鍵：若 Console 開著優先關 Console，否則切換系統/開發者設定視窗
-    m_keyboard->registerShortcut(InputCode::KeyEscape, 0, [this]() {
-        if (m_devConsole && m_devConsole->isVisible()) {
-            m_devConsole->setVisible(false);
-            m_uiManager->getRootUI().setFocusedElement(nullptr);
-            if (auto* input = m_devConsole->getInputField()) {
-                input->setFocused(false);
+    m_keyboard->registerShortcut(InputCode::KeyEscape, 0,
+        [console = m_devConsole, settings = m_devSettingsMenu, ui = m_uiManager.get()]() {
+            if (!ui) return;
+            if (console && console->isVisible()) {
+                console->setVisible(false);
+                ui->getRootUI().setFocusedElement(nullptr);
+                if (auto* input = console->getInputField()) {
+                    input->setFocused(false);
+                }
+                return;
             }
-            return;
-        }
-        if (!m_devSettingsMenu) return;
-        bool next = !m_devSettingsMenu->isVisible();
-        m_devSettingsMenu->setVisible(next);
-        if (next) {
-            m_uiManager->bringOverlayToFront(m_devSettingsMenu);
-        } else if (m_uiManager->getRootUI().getFocusedElement() == m_devSettingsMenu) {
-            m_uiManager->getRootUI().setFocusedElement(nullptr);
-        }
-    });
+            if (!settings) return;
+            bool next = !settings->isVisible();
+            settings->setVisible(next);
+            if (next) {
+                ui->bringOverlayToFront(settings);
+            } else if (ui->getRootUI().getFocusedElement() == settings) {
+                ui->getRootUI().setFocusedElement(nullptr);
+            }
+        });
 }
 #endif
 
@@ -247,8 +404,8 @@ void Girigara::startIntegratedServer(uint16_t port, int tickRate) {
     m_integratedServer = std::make_unique<Girigara>(srvCfg);
     m_integratedServer->startServer(port, 32);
 
-    m_integratedServerThread = std::jthread([this]() {
-        m_integratedServer->run();
+    m_integratedServerThread = std::jthread([srv = m_integratedServer.get()]() {
+        if (srv) srv->run();
     });
 }
 
@@ -263,26 +420,195 @@ void Girigara::stopIntegratedServer() {
 }
 #endif
 
-void Girigara::run() {
-    if (m_config.headless) {
+void Girigara::stop() {
+    m_isRunning.store(false, std::memory_order_release);
+    requestWakeup();
+}
+
+void Girigara::setLoopState(std::unique_ptr<Girigara> state) {
+    {
+        std::lock_guard<std::mutex> lock(m_stateMutex);
+        m_pendingLoopState = std::move(state);
+    }
+    m_stateSwitchPending.store(true, std::memory_order_release);
+    requestWakeup();
+}
+
+void Girigara::requestWakeup() {
+    m_wakeupRequested.store(true, std::memory_order_release);
+    m_wakeupCv.notify_all();
+#ifndef GIRIGARA_SERVER
+    if (!m_windows.empty() && m_windows.front()) {
+        m_windows.front()->postEmptyEvent();
+    }
+#endif
+}
+
+bool Girigara::consumeHostWakeup(Girigara& host) noexcept {
+    return host.m_wakeupRequested.exchange(false, std::memory_order_acq_rel);
+}
+
+bool Girigara::hasHostPendingUIWork(const Girigara& host) noexcept {
+#ifndef GIRIGARA_SERVER
+    return host.m_uiManager && host.m_uiManager->hasDyingSceneUI();
+#else
+    (void)host;
+    return false;
+#endif
+}
+
+bool Girigara::shouldContinueLoop(const Girigara& host) {
+    if (!host.isRunning() || host.isStateSwitchPending()) {
+        return false;
+    }
+#ifndef GIRIGARA_SERVER
+    if (!host.m_config.headless) {
+        if (host.m_windows.empty() || !host.m_windows.front()) {
+            return false;
+        }
+        if (host.m_windows.front()->shouldClose()) {
+            return false;
+        }
+    }
+#endif
+    return true;
+}
+
+void Girigara::pollHostInputsAndNetwork(Girigara& host, int networkPollTimeoutMs) {
+#ifndef GIRIGARA_SERVER
+    if (!host.m_config.headless) {
+        for (auto& win : host.m_windows) {
+            if (win) win->pollEvents();
+        }
+    }
+#endif
+    if (host.m_network) {
+        host.m_network->poll(networkPollTimeoutMs);
+    }
+    if (host.m_context && host.m_context->eventBus) {
+        host.m_context->eventBus->dispatchQueued();
+    }
+}
+
+void Girigara::waitHostForEventsOrWakeup(Girigara& host, double timeoutSeconds) {
+#ifndef GIRIGARA_SERVER
+    if (!host.m_config.headless && !host.m_windows.empty() && host.m_windows.front()) {
+        host.m_windows.front()->waitEvents(timeoutSeconds);
+        return;
+    }
+#endif
+    std::unique_lock<std::mutex> lock(host.m_wakeupMutex);
+    auto pred = [&host]() {
+        return host.m_wakeupRequested.load(std::memory_order_acquire) ||
+               !host.m_isRunning.load(std::memory_order_acquire) ||
+               host.m_stateSwitchPending.load(std::memory_order_acquire);
+    };
+    if (timeoutSeconds < 0.0) {
+        host.m_wakeupCv.wait(lock, pred);
+    } else {
+        auto dur = std::chrono::duration_cast<std::chrono::milliseconds>(
+            std::chrono::duration<double>(timeoutSeconds)
+        );
+        host.m_wakeupCv.wait_for(lock, dur, pred);
+    }
+}
+
+void Girigara::stepHostLogic(Girigara& host, float dt) {
+    if (host.m_sceneManager) {
+        host.m_sceneManager->update(dt);
+    }
+#ifndef GIRIGARA_SERVER
+    if (!host.m_config.headless && host.m_uiManager) {
+        host.m_uiManager->update(dt);
+    }
+#endif
+    if (host.m_context && host.m_context->eventBus) {
+        host.m_context->eventBus->dispatchQueued();
+    }
+}
+
+void Girigara::renderHostWindows(Girigara& host) {
+#ifndef GIRIGARA_SERVER
+    if (host.m_config.headless) return;
+    for (size_t i = 0; i < host.m_windows.size(); ++i) {
+        auto& win = host.m_windows[i];
+        if (!win || !win->hasRenderSurface()) continue;
+        uint32_t imageIndex = 0;
+        VkCommandBuffer cmd = win->beginCommandBuffer(imageIndex);
+        if (cmd == VK_NULL_HANDLE) continue;
+
+        if (i == 0 && host.m_sceneManager) {
+            if (auto* engineScene = dynamic_cast<EngineScene*>(host.m_sceneManager->getCurrentScene())) {
+                engineScene->renderViewportsOffscreen(cmd);
+            }
+        }
+
+        win->beginSwapchainRendering(cmd, imageIndex);
+        if (i == 0 && host.m_uiManager) {
+            host.m_uiManager->render(cmd);
+        }
+        win->endFrame(imageIndex);
+    }
+#else
+    (void)host;
+#endif
+}
+
+void Girigara::runContinuousLoop(Girigara& host) {
+    if (host.m_config.headless) {
 #ifndef GIRIGARA_PURE_CLIENT
-        runHeadlessLoop();
+        host.runHeadlessLoop();
 #endif
     } else {
 #ifndef GIRIGARA_SERVER
-        runGraphicalLoop();
+        host.runGraphicalLoop();
 #endif
     }
 }
 
+void Girigara::runLoop(Girigara& host) {
+    runContinuousLoop(host);
+}
+
+void Girigara::run() {
+    if (m_isStateProxy || m_isMovedFrom) return;
+
+    m_isRunning.store(true, std::memory_order_release);
+
+    while (m_isRunning.load(std::memory_order_acquire)) {
+        m_stateSwitchPending.store(false, std::memory_order_release);
+
+        Girigara* activeState = nullptr;
+        {
+            std::lock_guard<std::mutex> lock(m_stateMutex);
+            if (m_pendingLoopState) {
+                m_loopState = std::move(m_pendingLoopState);
+            }
+            activeState = m_loopState ? m_loopState.get() : this;
+        }
+
+        if (!shouldContinueLoop(*this)) {
+            break;
+        }
+
+        activeState->runLoop(*this);
+
+        // 若不是因為動態切換狀態而跳出 runLoop（例如視窗關閉或 stop()），結束整個引擎迴圈
+        if (!m_stateSwitchPending.load(std::memory_order_acquire)) {
+            break;
+        }
+    }
+
+    m_isRunning.store(false, std::memory_order_release);
+}
+
 #ifndef GIRIGARA_PURE_CLIENT
 void Girigara::runHeadlessLoop() {
-    m_isRunning = true;
     const int rate = (m_config.tickRate > 0) ? m_config.tickRate : 20;
     const auto tickDuration = std::chrono::duration<double>(1.0 / static_cast<double>(rate));
     auto lastTime = std::chrono::steady_clock::now();
 
-    while (m_isRunning) {
+    while (shouldContinueLoop(*this)) {
         auto now = std::chrono::steady_clock::now();
         float dt = std::chrono::duration<float>(now - lastTime).count();
         lastTime = now;
@@ -307,8 +633,6 @@ void Girigara::runHeadlessLoop() {
 void Girigara::runGraphicalLoop() {
     if (m_windows.empty()) return;
 
-    m_isRunning = true;
-
     using clock = std::chrono::steady_clock;
 
     // 物理與場景邏輯固定以 120Hz (8.333ms) 步進，確保 30Hz 開發與 120Hz 正式版行為一致
@@ -327,7 +651,7 @@ void Girigara::runGraphicalLoop() {
     auto nextFrame = lastTime;
     std::chrono::nanoseconds accumulator{0};
 
-    while (m_isRunning && !m_windows.front()->shouldClose()) {
+    while (shouldContinueLoop(*this)) {
         auto currentTime = clock::now();
         auto frameTime = currentTime - lastTime;
         lastTime = currentTime;

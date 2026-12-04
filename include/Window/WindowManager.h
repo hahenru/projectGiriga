@@ -39,6 +39,15 @@ public:
     GLFWwindow* getWindow() const { return m_window; }
     bool shouldClose() const override { return glfwWindowShouldClose(m_window); }
     void pollEvents() const override { glfwPollEvents(); }
+    void waitEvents(double timeoutSeconds = -1.0) const override {
+        if (timeoutSeconds < 0.0) {
+            glfwWaitEvents();
+        } else {
+            glfwWaitEventsTimeout(timeoutSeconds);
+        }
+    }
+    void postEmptyEvent() const override { glfwPostEmptyEvent(); }
+    void setClipboardText(const std::string& text) const override;
     bool isWindowFocused() const override { return m_windowFocused; }
     bool hasRenderSurface() const override { return m_surface != VK_NULL_HANDLE; }
     void getFramebufferSize(int& outWidth, int& outHeight) const override {

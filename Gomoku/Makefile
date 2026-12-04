@@ -12,6 +12,9 @@ GAME_LIB_SRC = \
 	src/GomokuMenuScene.cpp \
 	src/GomokuBoardScene.cpp \
 	src/GomokuSettingsScene.cpp \
+	src/GomokuLanSession.cpp \
+	src/GomokuLanLobbyScene.cpp \
+	src/GomokuPresidentialScene.cpp \
 	src/GomokuGame.cpp
 
 LAUNCHER_SRC = src/main.cpp
@@ -64,12 +67,40 @@ ANDROID_SYSROOT     ?= $(HOME)/Android/sysroot-arm64
 ANDROID_CXXFLAGS = -O2 -std=c++23 -MMD -MP -fPIC -DGOMOKU_BUILD_SHARED -DGIRIGARA_USE_SHARED \
                    -I./include -I$(ENGINE_ROOT)/include -I$(ANDROID_GLUE_DIR) \
                    -I$(ANDROID_SYSROOT)/include -I$(ANDROID_SYSROOT)/include/freetype2
-ANDROID_LDFLAGS  = -shared -u ANativeActivity_onCreate -L$(ENGINE_ANDROID_DIR) -lfanchfe -landroid -llog -lvulkan -lc++_shared
+ANDROID_LDFLAGS  = -shared -Wl,--no-undefined -u ANativeActivity_onCreate -L$(ENGINE_ANDROID_DIR) -lfanchfe -landroid -llog -lvulkan -lc++_shared
 
 ANDROID_GAME_SRC = $(GAME_LIB_SRC) src/GomokuAndroidMain.cpp
 ANDROID_LIB_OBJS = $(patsubst src/%.cpp, $(ANDROID_OBJ_DIR)/%.o, $(ANDROID_GAME_SRC)) $(ANDROID_GLUE_OBJ)
 
-DEPS = $(LINUX_LIB_OBJS:.o=.d) $(LINUX_BIN_OBJS:.o=.d) $(ANDROID_LIB_OBJS:.o=.d)
+DEPS = $(LINUX_LIB_OBJS:.o=.d) $(LINUX_BIN_OBJS:.o=.d) $(ANDROID_LIB_OBJS:.o=.d) $(WIN_CROSS_LIB_OBJS:.o=.d) $(WIN_CROSS_BIN_OBJS:.o=.d)
+
+# ==========================================
+# [3] Windows 64-bit 交叉編譯設定 (build/win64_cross/, -mwindows 無小黑框)
+# ==========================================
+WIN_CROSS_CXX        = x86_64-w64-mingw32-g++
+WIN_CROSS_PREFIX     = /usr/x86_64-w64-mingw32/sys-root/mingw
+WIN_CROSS_OUT_DIR    = build/win64_cross
+WIN_CROSS_OBJ_DIR    = $(WIN_CROSS_OUT_DIR)/obj
+WIN_CROSS_LIB_TARGET = $(WIN_CROSS_OUT_DIR)/game1.dll
+WIN_CROSS_LIB_IMPLIB = $(WIN_CROSS_OUT_DIR)/libgame1.dll.a
+WIN_CROSS_BIN_TARGET = $(WIN_CROSS_OUT_DIR)/gomoku.exe
+ENGINE_WIN_DIR       = $(ENGINE_ROOT)/build/win64_cross
+ENGINE_WIN_DLL       = $(ENGINE_WIN_DIR)/fanchfe.dll
+ENGINE_WIN_IMPLIB    = $(ENGINE_WIN_DIR)/libfanchfe.dll.a
+
+WIN_CROSS_BASE_CXXFLAGS = -O2 -std=c++23 -MMD -MP -DGIRIGARA_USE_SHARED \
+                          -I./include -I$(ENGINE_ROOT)/include -I$(WIN_CROSS_PREFIX)/include/freetype2
+WIN_CROSS_LIB_OBJS = $(patsubst src/%.cpp, $(WIN_CROSS_OBJ_DIR)/%.o, $(GAME_LIB_SRC))
+WIN_CROSS_BIN_OBJS = $(patsubst src/%.cpp, $(WIN_CROSS_OBJ_DIR)/bin_%.o, $(LAUNCHER_SRC))
+
+WIN_CROSS_LIB_LDFLAGS = -shared -Wl,--out-implib,$(WIN_CROSS_LIB_IMPLIB) \
+                        -L$(ENGINE_WIN_DIR) -lfanchfe \
+                        -L$(WIN_CROSS_PREFIX)/lib -static-libgcc -static-libstdc++ \
+                        -Wl,-Bstatic -lpthread -Wl,-Bdynamic
+WIN_CROSS_BIN_LDFLAGS = -mwindows -Wl,--subsystem,windows \
+                        -L$(WIN_CROSS_OUT_DIR) -L$(ENGINE_WIN_DIR) -lgame1 -lfanchfe \
+                        -L$(WIN_CROSS_PREFIX)/lib -static-libgcc -static-libstdc++ \
+                        -Wl,-Bstatic -lstdc++ -lpthread -Wl,-Bdynamic
 
 .DEFAULT_GOAL := linux
 
@@ -102,19 +133,19 @@ copy_runtime_linux: $(ENGINE_LINUX_LIB)
 # ==========================================
 # Android 建置目標 (API 33~36, arm64-v8a)
 # ==========================================
-android: check_android_env $(ANDROID_LIB_TARGET)
+android: check_android_env sync_engine_android $(ANDROID_LIB_TARGET)
+
+.PHONY: sync_engine_android
+sync_engine_android:
+	$(MAKE) -C $(ENGINE_ROOT) android-lib-fanchfe
 
 check_android_env:
 	@if [ -z "$(ANDROID_NDK_HOME)" ] || [ ! -x "$(ANDROID_CXX)" ]; then \
 		echo "[ERROR] 請先設定 ANDROID_NDK_HOME（需支援 Android 13 / API $(ANDROID_API_MIN) 以上之 NDK 工具鏈）"; \
 		exit 1; \
 	fi
-	@if [ ! -f "$(ENGINE_ANDROID_DIR)/libfanchfe.so" ]; then \
-		echo "[ERROR] 找不到 Android 版混合端引擎庫：$(ENGINE_ANDROID_DIR)/libfanchfe.so"; \
-		exit 1; \
-	fi
 
-$(ANDROID_LIB_TARGET): $(ANDROID_LIB_OBJS)
+$(ANDROID_LIB_TARGET): sync_engine_android $(ANDROID_LIB_OBJS)
 	@mkdir -p $(dir $@)
 	$(ANDROID_CXX) $(ANDROID_LIB_OBJS) -o $@ $(ANDROID_LDFLAGS)
 
@@ -137,18 +168,24 @@ android-apk: android $(ANDROID_KEYSTORE)
 	@rm -rf $(ANDROID_APK_STAGE) $(ANDROID_APK_UNSIGNED) $(ANDROID_APK_ALIGNED) $(ANDROID_APK_SIGNED)
 	@mkdir -p $(ANDROID_APK_STAGE)/lib/$(ANDROID_ABI) \
 	          $(ANDROID_APK_STAGE)/assets/shaders \
-	          $(ANDROID_APK_STAGE)/assets/font
+	          $(ANDROID_APK_STAGE)/assets/font \
+	          $(ANDROID_APK_STAGE)/java_classes
 	@cp -f $(ANDROID_LIB_TARGET) $(ANDROID_APK_STAGE)/lib/$(ANDROID_ABI)/
 	@cp -f $(ENGINE_ANDROID_DIR)/libfanchfe.so $(ANDROID_APK_STAGE)/lib/$(ANDROID_ABI)/
 	@cp -f $(ANDROID_LIBCPP_SO) $(ANDROID_APK_STAGE)/lib/$(ANDROID_ABI)/
 	@cp -f $(ENGINE_ROOT)/assets/shaders/*.spv $(ANDROID_APK_STAGE)/assets/shaders/
 	@cp -f $(ENGINE_ROOT)/assets/font/NaikaiFont-Regular.ttf $(ANDROID_APK_STAGE)/assets/font/
+	javac --release 11 -cp $(ANDROID_PLATFORM) -d $(ANDROID_APK_STAGE)/java_classes \
+		android/java/com/hahenru/gomoku/GomokuActivity.java
+	$(ANDROID_BUILD_TOOLS)/d8 --min-api $(ANDROID_API_MIN) --lib $(ANDROID_PLATFORM) \
+		--output $(ANDROID_APK_STAGE) \
+		$(ANDROID_APK_STAGE)/java_classes/com/hahenru/gomoku/*.class
 	$(ANDROID_BUILD_TOOLS)/aapt2 link \
 		-o $(ANDROID_APK_UNSIGNED) \
 		-I $(ANDROID_PLATFORM) \
 		--manifest android/AndroidManifest.xml \
 		-A $(ANDROID_APK_STAGE)/assets
-	cd $(ANDROID_APK_STAGE) && zip -0 -q -r ../$(notdir $(ANDROID_APK_UNSIGNED)) lib/
+	cd $(ANDROID_APK_STAGE) && zip -0 -q -r ../$(notdir $(ANDROID_APK_UNSIGNED)) lib/ && zip -q ../$(notdir $(ANDROID_APK_UNSIGNED)) classes.dex
 	$(ANDROID_BUILD_TOOLS)/zipalign -f -p 4 $(ANDROID_APK_UNSIGNED) $(ANDROID_APK_ALIGNED)
 	$(ANDROID_BUILD_TOOLS)/apksigner sign \
 		--ks $(ANDROID_KEYSTORE) \
@@ -159,6 +196,37 @@ android-apk: android $(ANDROID_KEYSTORE)
 	@echo "==> 已完成測試簽名 APK：$(ANDROID_APK_SIGNED)"
 
 # ==========================================
+# Windows 64-bit 交叉編譯目標 (-mwindows 純圖形視窗無小黑框)
+# ==========================================
+win64: $(WIN_CROSS_LIB_TARGET) $(WIN_CROSS_BIN_TARGET) copy_runtime_win64
+	@echo "==> 已完成 Windows 64-bit 圖形版（-mwindows 無小黑框）：$(WIN_CROSS_BIN_TARGET)"
+
+$(ENGINE_WIN_DLL) $(ENGINE_WIN_IMPLIB):
+	$(MAKE) -C $(ENGINE_ROOT) win64-lib-fanchfe
+
+$(WIN_CROSS_LIB_TARGET): $(ENGINE_WIN_IMPLIB) $(WIN_CROSS_LIB_OBJS)
+	@mkdir -p $(dir $@)
+	$(WIN_CROSS_CXX) $(WIN_CROSS_LIB_OBJS) -o $@ $(WIN_CROSS_LIB_LDFLAGS)
+
+$(WIN_CROSS_BIN_TARGET): $(WIN_CROSS_LIB_TARGET) $(WIN_CROSS_BIN_OBJS)
+	@mkdir -p $(dir $@)
+	$(WIN_CROSS_CXX) $(WIN_CROSS_BIN_OBJS) -o $@ $(WIN_CROSS_BIN_LDFLAGS)
+
+$(WIN_CROSS_OBJ_DIR)/%.o: src/%.cpp
+	@mkdir -p $(dir $@)
+	$(WIN_CROSS_CXX) $(WIN_CROSS_BASE_CXXFLAGS) -DGOMOKU_BUILD_SHARED -c $< -o $@
+
+$(WIN_CROSS_OBJ_DIR)/bin_%.o: src/%.cpp
+	@mkdir -p $(dir $@)
+	$(WIN_CROSS_CXX) $(WIN_CROSS_BASE_CXXFLAGS) -c $< -o $@
+
+copy_runtime_win64: $(ENGINE_WIN_DLL)
+	@mkdir -p $(WIN_CROSS_OUT_DIR)/assets/shaders $(WIN_CROSS_OUT_DIR)/assets/font
+	@cp --remove-destination $(ENGINE_WIN_DLL) $(WIN_CROSS_OUT_DIR)/
+	@cp --remove-destination $(ENGINE_ROOT)/assets/shaders/*.spv $(WIN_CROSS_OUT_DIR)/assets/shaders/
+	@cp --remove-destination $(ENGINE_ROOT)/assets/font/NaikaiFont-Regular.ttf $(WIN_CROSS_OUT_DIR)/assets/font/
+
+# ==========================================
 # 清理與輔助
 # ==========================================
 clean:
@@ -166,4 +234,4 @@ clean:
 
 -include $(DEPS)
 
-.PHONY: linux android android-apk check_android_env copy_runtime_linux clean
+.PHONY: linux win64 android android-apk check_android_env copy_runtime_linux copy_runtime_win64 clean

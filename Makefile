@@ -32,11 +32,13 @@ COMMON_SRC = \
 	src/World/Camera3D.cpp \
 	src/Resource/GpkArchive.cpp \
 	src/Girigara.cpp \
+	src/Core/GirigaraLoopStates.cpp \
 	src/main.cpp
 
 # 2. 網路模組 (Net - 供 Client 用，Tool 不編譯)
 NET_SRC = \
 	src/Network/ENetNode.cpp \
+	src/Network/NatTraversal.cpp \
 	src/Network/NetworkProtocol.cpp \
 	src/Network/NetworkSystem.cpp
 
@@ -180,10 +182,10 @@ WIN_CROSS_COMMON_LIBS = -L$(WIN_CROSS_PREFIX)/lib -static-libgcc -static-libstdc
 
 WIN_CROSS_LDFLAGS = -mwindows -Wl,--subsystem,windows $(WIN_CROSS_COMMON_LIBS) \
                     -lglfw3 -Wl,-Bdynamic -lvulkan-1 -Wl,-Bstatic -lvk-bootstrap -lole32 -lfreetype -lpng -lminiz -lz -lbz2 \
-                    -lgdi32 -limm32 -lpthread -lenet -lws2_32 -lwinmm
+                    -lgdi32 -limm32 -lpthread -lenet -lws2_32 -liphlpapi -lwinmm
 
 WIN_CROSS_SERVER_LDFLAGS = $(WIN_CROSS_COMMON_LIBS) \
-                           -lpthread -lenet -lws2_32 -lwinmm -lminiz -lz
+                           -lpthread -lenet -lws2_32 -liphlpapi -lwinmm -lminiz -lz
 
 # ==========================================
 # [3] 原生 Windows (MinGW-w64) 編譯設定 (Windows 端執行)
@@ -196,7 +198,7 @@ WIN_NAT_CFLAGS   = -g -MMD -MP -I./include
 
 WIN_NAT_LDFLAGS = -mwindows -Wl,--subsystem,windows -L"$(VULKAN_SDK)/Lib" -L"$(VULKAN_SDK)/Lib" \
                   -lglfw3 -lvulkan-1 -lvk-bootstrap -lfreetype -lgdi32 -lpthread -lole32 \
-                  -lenet -lws2_32 -lwinmm -lminiz
+                  -lenet -lws2_32 -liphlpapi -lwinmm -lminiz
 
 WIN_NAT_SERVER_LDFLAGS = -lpthread -lenet -lws2_32 -lwinmm -lminiz
 
@@ -336,7 +338,7 @@ WIN_CROSS_LIB_NORYK_OBJS   = $(patsubst src/%.cpp, $(WIN_CROSS_OUT_DIR)/obj/LibN
 win64-lib-fanchfe: $(SPV_SHADERS) $(WIN_CROSS_LIB_FANCHFE)
 $(WIN_CROSS_LIB_FANCHFE): $(WIN_CROSS_LIB_FANCHFE_OBJS)
 	@mkdir -p $(dir $@)
-	$(WIN_CROSS_CXX) -shared $(WIN_CROSS_LIB_FANCHFE_OBJS) -o $@ -Wl,--out-implib,$(WIN_CROSS_OUT_DIR)/libfanchfe.dll.a $(WIN_CROSS_LDFLAGS)
+	$(WIN_CROSS_CXX) -shared $(WIN_CROSS_LIB_FANCHFE_OBJS) -o $@ -Wl,--export-all-symbols -Wl,--exclude-libs,ALL -Wl,--out-implib,$(WIN_CROSS_OUT_DIR)/libfanchfe.dll.a $(WIN_CROSS_LDFLAGS)
 
 $(WIN_CROSS_OUT_DIR)/obj/LibFanchfe/%.o: src/%.cpp
 	@mkdir -p $(dir $@)

@@ -1,5 +1,6 @@
 #include <GomokuMenuScene.h>
 #include <GomokuBoardScene.h>
+#include <GomokuLanLobbyScene.h>
 #include <GomokuSettingsScene.h>
 #include <Core/CoreContext.h>
 #include <Scene/SceneManager.h>
@@ -60,7 +61,7 @@ std::unique_ptr<UIContainer> GomokuMenuScene::createUI() {
     // 按鈕區域：置於畫面右下角，寬度 1.3 倍（34.5%）、高度 1.5 倍（13.5%）
     // 1. 開始雙人對弈
     auto* startBtn = bg->emplaceChild<UIButton>(0.0f, 0.0f, 312.0f, 84.0f);
-    startBtn->setPositionPercent(60.0f, 47.0f);
+    startBtn->setPositionPercent(60.0f, 34.0f);
     startBtn->setSizePercent(34.5f, 13.5f);
     startBtn->setColors({
         .normal   = {0.72f, 0.54f, 0.26f, 1.0f},
@@ -76,9 +77,27 @@ std::unique_ptr<UIContainer> GomokuMenuScene::createUI() {
         m_manager.switchScene<GomokuBoardScene>(m_appCtx);
     });
 
-    // 2. 設定按鈕
+    // 2. 區域網路對戰（置於「開始雙人對弈」與「設定」之間）
+    auto* lanBtn = bg->emplaceChild<UIButton>(0.0f, 0.0f, 312.0f, 84.0f);
+    lanBtn->setPositionPercent(60.0f, 50.0f);
+    lanBtn->setSizePercent(34.5f, 13.5f);
+    lanBtn->setColors({
+        .normal   = {0.22f, 0.52f, 0.64f, 1.0f},
+        .hovered  = {0.30f, 0.62f, 0.76f, 1.0f},
+        .pressed  = {0.16f, 0.40f, 0.50f, 1.0f},
+        .disabled = {0.25f, 0.25f, 0.25f, 0.6f}
+    });
+    if (auto* lbl = lanBtn->setLabel(*m_ctx.resources, U"區域網路對戰", 1.0f, 1.0f, 1.0f, 1.0f)) {
+        lbl->setFontSize(40);
+    }
+    lanBtn->setOnClick([this, alive]() {
+        if (!*alive) return;
+        m_manager.switchScene<GomokuLanLobbyScene>(m_appCtx);
+    });
+
+    // 3. 設定按鈕
     auto* settingsBtn = bg->emplaceChild<UIButton>(0.0f, 0.0f, 312.0f, 84.0f);
-    settingsBtn->setPositionPercent(60.0f, 63.5f);
+    settingsBtn->setPositionPercent(60.0f, 66.0f);
     settingsBtn->setSizePercent(34.5f, 13.5f);
     settingsBtn->setColors({
         .normal   = {0.28f, 0.34f, 0.46f, 1.0f},
@@ -94,9 +113,9 @@ std::unique_ptr<UIContainer> GomokuMenuScene::createUI() {
         m_manager.switchScene<GomokuSettingsScene>(m_appCtx, GomokuReturnTarget::Menu);
     });
 
-    // 3. 離開遊戲
+    // 4. 離開遊戲
     auto* exitBtn = bg->emplaceChild<UIButton>(0.0f, 0.0f, 312.0f, 84.0f);
-    exitBtn->setPositionPercent(60.0f, 80.0f);
+    exitBtn->setPositionPercent(60.0f, 82.0f);
     exitBtn->setSizePercent(34.5f, 13.5f);
     exitBtn->setColors({
         .normal   = {0.36f, 0.22f, 0.24f, 1.0f},

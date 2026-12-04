@@ -7,72 +7,27 @@
 #include <Renderer/UIRenderer.h>
 #include <Resource/IResourceManager.h>
 #include <Core/InputCode.h>
+#include <Inline/EncodingUtils.h>
 #include <string>
 #include <functional>
-
-namespace EncodingUtils {
-    inline std::string utf32ToUtf8(const std::u32string& str) {
-        std::string out;
-        for (char32_t cp : str) {
-            if (cp <= 0x7F) {
-                out.push_back(static_cast<char>(cp));
-            } else if (cp <= 0x7FF) {
-                out.push_back(static_cast<char>(0xC0 | ((cp >> 6) & 0x1F)));
-                out.push_back(static_cast<char>(0x80 | (cp & 0x3F)));
-            } else if (cp <= 0xFFFF) {
-                out.push_back(static_cast<char>(0xE0 | ((cp >> 12) & 0x0F)));
-                out.push_back(static_cast<char>(0x80 | ((cp >> 6) & 0x3F)));
-                out.push_back(static_cast<char>(0x80 | (cp & 0x3F)));
-            } else if (cp <= 0x10FFFF) {
-                out.push_back(static_cast<char>(0xF0 | ((cp >> 18) & 0x07)));
-                out.push_back(static_cast<char>(0x80 | ((cp >> 12) & 0x3F)));
-                out.push_back(static_cast<char>(0x80 | ((cp >> 6) & 0x3F)));
-                out.push_back(static_cast<char>(0x80 | (cp & 0x3F)));
-            }
-        }
-        return out;
-    }
-
-    inline std::u32string utf8ToUtf32(const std::string& str) {
-        std::u32string out;
-        size_t i = 0;
-        while (i < str.size()) {
-            unsigned char c = str[i];
-            char32_t cp = 0;
-            size_t bytes = 0;
-
-            if (c < 0x80) {
-                cp = c;
-                bytes = 1;
-            } else if ((c & 0xE0) == 0xC0) {
-                cp = c & 0x1F;
-                bytes = 2;
-            } else if ((c & 0xF0) == 0xE0) {
-                cp = c & 0x0F;
-                bytes = 3;
-            } else if ((c & 0xF8) == 0xF0) {
-                cp = c & 0x07;
-                bytes = 4;
-            } else {
-                i++;
-                continue;
-            }
-
-            if (i + bytes > str.size()) break;
-
-            for (size_t j = 1; j < bytes; ++j) {
-                cp = (cp << 6) | (str[i + j] & 0x3F);
-            }
-            out.push_back(cp);
-            i += bytes;
-        }
-        return out;
-    }
-}
+#include <memory>
 
 class UIInputField : public UIContainer {
 public:
     using SubmitCallback = std::function<void(const std::string&)>;
+    using PlatformInputHandler = std::function<void(
+        const std::string& currentText,
+        bool numericOnly,
+        std::function<void(const std::string&)> onCommit)>;
+
+    static PlatformInputHandler& platformInputHandler() {
+        static PlatformInputHandler handler;
+        return handler;
+    }
+
+    static void setPlatformInputHandler(PlatformInputHandler handler) {
+        platformInputHandler() = std::move(handler);
+    }
 
 	UIInputField(float x, float y, float width, float height,
 				 IResourceManager& resources, EventBus& eventBus, unsigned int fontSize = 18,
@@ -93,7 +48,15 @@ public:
         bindEvents();
     }
 
+    ~UIInputField() override {
+        if (m_alive) *m_alive = false;
+        m_eventBus.unsubscribeByOwner(getID());
+    }
+
     void setOnSubmit(SubmitCallback callback) { m_onSubmit = std::move(callback); }
+    void setClearOnSubmit(bool clearOnSubmit) noexcept { m_clearOnSubmit = clearOnSubmit; }
+    void setNumericOnly(bool numericOnly) noexcept { m_numericOnly = numericOnly; }
+    void setMaxLength(size_t maxLength) noexcept { m_maxLength = maxLength; }
 
     void setText(const std::string& text) {
         m_text = text;
@@ -136,25 +99,58 @@ public:
     void render(UIRenderer& renderer) override {
         if (!isVisible()) return;
 
-        // 1. 繪製輸入框底色
-        renderer.drawQuad(getGlobalX(), getGlobalY(), getWidth(), getHeight(), 0.1f, 0.1f, 0.1f, 0.7f);
+        const float w = getLocalWidth();
+        const float h = getLocalHeight();
+
+        if (m_textLabel) {
+            m_textLabel->setPosition(8.0f, std::max(2.0f, (h - m_textLabel->getLocalHeight()) * 0.5f));
+        }
+
+        // 1. 繪製輸入框底色與外框
+        const float border = isFocused() ? 2.5f : 1.5f;
+        if (isFocused()) {
+            renderer.drawQuad(getGlobalX() - border, getGlobalY() - border,
+                              w + border * 2.0f, h + border * 2.0f,
+                              0.82f, 0.68f, 0.36f, 0.95f);
+        } else {
+            renderer.drawQuad(getGlobalX() - border, getGlobalY() - border,
+                              w + border * 2.0f, h + border * 2.0f,
+                              0.45f, 0.48f, 0.56f, 0.85f);
+        }
+        renderer.drawQuad(getGlobalX(), getGlobalY(), w, h, 0.10f, 0.11f, 0.15f, 0.92f);
 
         // 2. 透過 UIContainer 繪製 UIText
         UIContainer::render(renderer);
 
         // 3. 游標渲染
         if (m_cursorVisible) {
-            float textWidth = (m_textLabel && m_textLabel->getWidth() > 0.0f) ? m_textLabel->getWidth() : 0.0f;
-            float cursorX = getGlobalX() + 6.0f + textWidth + 2.0f;
-            float cursorY = getGlobalY() + (getHeight() - static_cast<float>(m_fontSize)) * 0.5f;
-            renderer.drawQuad(cursorX, cursorY, 2.0f, static_cast<float>(m_fontSize), 1.0f, 1.0f, 1.0f, 1.0f);
+            float textWidth = (m_textLabel && m_textLabel->getLocalWidth() > 0.0f) ? m_textLabel->getLocalWidth() : 0.0f;
+            float cursorX = getGlobalX() + 8.0f + textWidth + 2.0f;
+            float cursorH = std::min(h * 0.72f, static_cast<float>(m_fontSize));
+            float cursorY = getGlobalY() + (h - cursorH) * 0.5f;
+            renderer.drawQuad(cursorX, cursorY, 2.0f, cursorH, 1.0f, 1.0f, 1.0f, 1.0f);
         }
     }
 
     bool handleMouseButton(int button, int action, int mods, double x, double y) override {
+        (void)mods;
         if (button == InputCode::MouseLeft && action == InputCode::ActionPress) {
-            setFocused(contains(x, y));
-            return isFocused();
+            const bool hit = contains(x, y);
+            setFocused(hit);
+            if (hit && platformInputHandler()) {
+                auto alive = m_alive;
+                platformInputHandler()(m_text, m_numericOnly, [this, alive](const std::string& committed) {
+                    if (!*alive) return;
+                    std::string filtered;
+                    for (char c : committed) {
+                        if (m_numericOnly && (c < '0' || c > '9')) continue;
+                        if (m_maxLength > 0 && filtered.size() >= m_maxLength) break;
+                        filtered.push_back(c);
+                    }
+                    setText(filtered);
+                });
+            }
+            return hit;
         }
         return false;
     }
@@ -179,13 +175,21 @@ private:
             }
 
             if (e.codepoint >= 32) {
+                if (m_numericOnly && (e.codepoint < '0' || e.codepoint > '9')) {
+                    e.isHandled = true;
+                    return;
+                }
+                if (m_maxLength > 0 && m_text.size() >= m_maxLength) {
+                    e.isHandled = true;
+                    return;
+                }
                 std::u32string u32str(1, static_cast<char32_t>(e.codepoint));
                 // ★ 修正：u32string 轉 string 要用 utf32ToUtf8
                 m_text += EncodingUtils::utf32ToUtf8(u32str);
                 syncTextLabel();
                 e.isHandled = true;
             }
-        });
+        }, getID());
 
         m_eventBus.subscribePriority<KeyEvent>([this](KeyEvent& e) {
             if (!this->isFocused() || !this->isVisible()) return;
@@ -203,12 +207,14 @@ private:
                     if (m_onSubmit) {
                         m_onSubmit(m_text);
                     }
-                    m_text.clear();
-                    syncTextLabel();
+                    if (m_clearOnSubmit) {
+                        m_text.clear();
+                        syncTextLabel();
+                    }
                     e.isHandled = true;
                 }
             }
-        });
+        }, getID());
     }
 
     IResourceManager& m_resources;
@@ -220,6 +226,10 @@ private:
     unsigned int m_fontSize;
     float m_cursorBlinkTime = 0.0f;
     bool m_cursorVisible = false;
+    bool m_clearOnSubmit = true;
+    bool m_numericOnly = false;
+    size_t m_maxLength = 0;
+    std::shared_ptr<bool> m_alive = std::make_shared<bool>(true);
 };
 
 #endif // GIRIGARA_UI_UI_INPUT_FIELD_H

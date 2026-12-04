@@ -9,6 +9,7 @@
 #include <typeindex>
 #include <utility>
 #include <algorithm>
+#include <atomic>
 #include <mutex>
 #include <queue>
 
@@ -84,10 +85,33 @@ public:
     template <typename T>
     void enqueue(T&& event) {
         using EventType = std::decay_t<T>;
+        std::function<void()> wakeupCb;
+        {
+            std::lock_guard<std::mutex> lock(m_queueMutex);
+            m_eventQueue.push([this, ev = std::forward<T>(event)]() mutable {
+                publish(ev);
+            });
+            wakeupCb = m_enqueueWakeupCallback;
+        }
+        m_eventVersion.fetch_add(1, std::memory_order_release);
+        if (wakeupCb) {
+            wakeupCb();
+        }
+    }
+
+    // 設定背景排入事件時的喚醒回調（供 Until_the_Echo_Response 事件阻塞模式即時喚醒主迴圈）
+    void setEnqueueWakeupCallback(std::function<void()> callback) {
         std::lock_guard<std::mutex> lock(m_queueMutex);
-        m_eventQueue.push([this, ev = std::forward<T>(event)]() mutable {
-            publish(ev);
-        });
+        m_enqueueWakeupCallback = std::move(callback);
+    }
+
+    uint64_t getEventVersion() const noexcept {
+        return m_eventVersion.load(std::memory_order_acquire);
+    }
+
+    bool hasQueuedEvents() {
+        std::lock_guard<std::mutex> lock(m_queueMutex);
+        return !m_eventQueue.empty();
     }
 
     // 必須由主執行緒在主迴圈中呼叫，清空並派發所有背景執行緒排入的事件
@@ -107,6 +131,7 @@ public:
     // 發布左值事件
     template <typename T>
     void publish(T& event) {
+        m_eventVersion.fetch_add(1, std::memory_order_release);
         auto type = std::type_index(typeid(T));
         auto it = m_subscribers.find(type);
         if (it == m_subscribers.end()) return;
@@ -152,6 +177,8 @@ private:
     bool m_hasDirtyEntries = false;
 	std::mutex m_queueMutex;
     std::queue<std::function<void()>> m_eventQueue;
+    std::function<void()> m_enqueueWakeupCallback;
+    std::atomic<uint64_t> m_eventVersion{0};
 };
 
 #endif // GIRIGARA_EVENT_EVENT_BUS_H

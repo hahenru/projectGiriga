@@ -298,6 +298,12 @@ void WindowManager::endFrame(uint32_t imageIndex) {
     m_currentFrame = (m_currentFrame + 1) % MAX_FRAMES_IN_FLIGHT;
 }
 
+void WindowManager::setClipboardText(const std::string& text) const {
+    if (m_window) {
+        glfwSetClipboardString(m_window, text.c_str());
+    }
+}
+
 void WindowManager::updateScaleCache() {
     int winWidth = 0, winHeight = 0;
     int fbWidth = 0, fbHeight = 0;

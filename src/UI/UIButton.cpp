@@ -71,10 +71,21 @@ void UIButton::render(UIRenderer& renderer) {
         activeColor = m_colors.hovered.data();
     }
 
-    // 2. 繪製按鈕底色
-    renderer.drawQuad(getGlobalX(), getGlobalY(), getLocalWidth(), getLocalHeight(), activeColor);
+    // 2. 若有設定外框（例如選中狀態的亮綠色外框），於按鈕底色外緣繪製
+    const float gx = getGlobalX();
+    const float gy = getGlobalY();
+    const float gw = getLocalWidth();
+    const float gh = getLocalHeight();
+    if (m_borderWidth > 0.0f) {
+        renderer.drawQuad(gx - m_borderWidth, gy - m_borderWidth,
+                          gw + m_borderWidth * 2.0f, gh + m_borderWidth * 2.0f,
+                          m_borderColor.data());
+    }
 
-    // 3. 繪製子節點
+    // 3. 繪製按鈕底色
+    renderer.drawQuad(gx, gy, gw, gh, activeColor);
+
+    // 4. 繪製子節點
     UIContainer::render(renderer);
 }
 

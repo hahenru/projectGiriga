@@ -29,6 +29,11 @@ public:
 
     void setOnClick(ClickCallback callback) { m_onClick = std::move(callback); }
     void setColors(const ButtonColors& colors) { m_colors = colors; }
+    void setBorder(float width, float r, float g, float b, float a = 1.0f) {
+        m_borderWidth = width;
+        m_borderColor = { r, g, b, a };
+    }
+    void clearBorder() { m_borderWidth = 0.0f; }
 
     // 冷卻時間設定（單位：秒，0.0f 代表不啟用冷卻）
     void setCooldownDuration(float seconds) { m_cooldownDuration = seconds; }
@@ -54,7 +59,7 @@ public:
     bool isHovered() const { return m_isHovered; }
     bool isPressed() const { return m_isPressed; }
 
-    void setSize(float width, float height);
+    void setSize(float width, float height) override;
 
 private:
     bool m_isHovered = false;
@@ -62,6 +67,8 @@ private:
     bool m_isLocked  = false;
     float m_cooldownTimer = 0.0f;
     float m_cooldownDuration = 0.0f;
+    float m_borderWidth = 0.0f;
+    ColorRGBA m_borderColor = {0.20f, 0.96f, 0.45f, 1.0f};
 
     ButtonColors m_colors;
     ClickCallback m_onClick = nullptr;

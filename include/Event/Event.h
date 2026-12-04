@@ -178,4 +178,14 @@ struct PlaySFXEvent : public Event {
     explicit PlaySFXEvent(std::string path)
         : filePath(std::move(path)) {}
 };
+
+// 事件阻塞模式（Until_the_Echo_Response）由插入式定時執行緒發出的畫面更新脈衝事件
+class FrameUpdateTickEvent : public Event {
+public:
+    FrameUpdateTickEvent(uint64_t tickIndex, float deltaSeconds)
+        : tickIndex(tickIndex), deltaSeconds(deltaSeconds) {}
+
+    uint64_t tickIndex = 0;
+    float deltaSeconds = 1.0f;
+};
 #endif // GIRIGARA_EVENT_EVENT_H
