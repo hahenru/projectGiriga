@@ -3,8 +3,9 @@
 # 僅支援 Linux 與 Android，使用混合端引擎 libfanchfe.so
 # 遊戲本體編譯為 libgame1.so（純 C++23 匯出，無 C ABI）
 # ==========================================
-PACKAGE_NAME = com.hahenru.gomoku
-ENGINE_ROOT  = ..
+PACKAGE_NAME    = com.hahenru.gomoku
+ENGINE_ROOT     = ..
+GAME_ASSETS_DIR = assets
 
 GAME_LIB_SRC = \
 	src/GomokuRules.cpp \
@@ -125,10 +126,10 @@ $(LINUX_OBJ_DIR)/%.o: src/%.cpp
 	$(CXX) $(CXXFLAGS) -c $< -o $@
 
 copy_runtime_linux: $(ENGINE_LINUX_LIB)
-	@mkdir -p $(LINUX_OUT_DIR)/assets/shaders $(LINUX_OUT_DIR)/assets/font
+	@mkdir -p $(LINUX_OUT_DIR)/assets/shaders
 	@cp --remove-destination $(ENGINE_LINUX_LIB) $(LINUX_OUT_DIR)/
 	@cp --remove-destination $(ENGINE_ROOT)/assets/shaders/*.spv $(LINUX_OUT_DIR)/assets/shaders/
-	@cp --remove-destination $(ENGINE_ROOT)/assets/font/NaikaiFont-Regular.ttf $(LINUX_OUT_DIR)/assets/font/
+	@if [ -d "$(GAME_ASSETS_DIR)" ]; then cp -r --remove-destination $(GAME_ASSETS_DIR)/. $(LINUX_OUT_DIR)/assets/; fi
 
 # ==========================================
 # Android 建置目標 (API 33~36, arm64-v8a)
@@ -168,13 +169,12 @@ android-apk: android $(ANDROID_KEYSTORE)
 	@rm -rf $(ANDROID_APK_STAGE) $(ANDROID_APK_UNSIGNED) $(ANDROID_APK_ALIGNED) $(ANDROID_APK_SIGNED)
 	@mkdir -p $(ANDROID_APK_STAGE)/lib/$(ANDROID_ABI) \
 	          $(ANDROID_APK_STAGE)/assets/shaders \
-	          $(ANDROID_APK_STAGE)/assets/font \
 	          $(ANDROID_APK_STAGE)/java_classes
 	@cp -f $(ANDROID_LIB_TARGET) $(ANDROID_APK_STAGE)/lib/$(ANDROID_ABI)/
 	@cp -f $(ENGINE_ANDROID_DIR)/libfanchfe.so $(ANDROID_APK_STAGE)/lib/$(ANDROID_ABI)/
 	@cp -f $(ANDROID_LIBCPP_SO) $(ANDROID_APK_STAGE)/lib/$(ANDROID_ABI)/
 	@cp -f $(ENGINE_ROOT)/assets/shaders/*.spv $(ANDROID_APK_STAGE)/assets/shaders/
-	@cp -f $(ENGINE_ROOT)/assets/font/NaikaiFont-Regular.ttf $(ANDROID_APK_STAGE)/assets/font/
+	@if [ -d "$(GAME_ASSETS_DIR)" ]; then cp -r -f $(GAME_ASSETS_DIR)/. $(ANDROID_APK_STAGE)/assets/; fi
 	javac --release 11 -cp $(ANDROID_PLATFORM) -d $(ANDROID_APK_STAGE)/java_classes \
 		android/java/com/hahenru/gomoku/GomokuActivity.java
 	$(ANDROID_BUILD_TOOLS)/d8 --min-api $(ANDROID_API_MIN) --lib $(ANDROID_PLATFORM) \
@@ -221,10 +221,10 @@ $(WIN_CROSS_OBJ_DIR)/bin_%.o: src/%.cpp
 	$(WIN_CROSS_CXX) $(WIN_CROSS_BASE_CXXFLAGS) -c $< -o $@
 
 copy_runtime_win64: $(ENGINE_WIN_DLL)
-	@mkdir -p $(WIN_CROSS_OUT_DIR)/assets/shaders $(WIN_CROSS_OUT_DIR)/assets/font
+	@mkdir -p $(WIN_CROSS_OUT_DIR)/assets/shaders
 	@cp --remove-destination $(ENGINE_WIN_DLL) $(WIN_CROSS_OUT_DIR)/
 	@cp --remove-destination $(ENGINE_ROOT)/assets/shaders/*.spv $(WIN_CROSS_OUT_DIR)/assets/shaders/
-	@cp --remove-destination $(ENGINE_ROOT)/assets/font/NaikaiFont-Regular.ttf $(WIN_CROSS_OUT_DIR)/assets/font/
+	@if [ -d "$(GAME_ASSETS_DIR)" ]; then cp -r --remove-destination $(GAME_ASSETS_DIR)/. $(WIN_CROSS_OUT_DIR)/assets/; fi
 
 # ==========================================
 # 清理與輔助

@@ -29,6 +29,7 @@ public:
 
 private:
     void refreshKeepScreenOnButton();
+    std::u32string loadCreditsContent() const;
 
     std::shared_ptr<GomokuAppContext> m_appCtx;
     GomokuReturnTarget m_returnTarget = GomokuReturnTarget::Menu;
