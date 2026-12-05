@@ -9,14 +9,26 @@ VulkanContext::VulkanContext(LoggerSystem& logger, bool enableValidation)
     : m_logger(logger) {
 
     // 1. 建立 VkInstance（最低要求 Vulkan 1.3，相容 Intel Iris Xe / AMD RX 6700 XT / Android）
-    vkb::InstanceBuilder instBuilder;
-    auto instRet = instBuilder
-        .set_app_name("Project Girigara")
-        .set_engine_name("Girigara Engine")
-        .require_api_version(1, 3, 0)
-        .request_validation_layers(enableValidation)
-        .use_default_debug_messenger()
-        .build();
+    auto buildInstance = [&](bool withValidation) {
+        vkb::InstanceBuilder instBuilder;
+        instBuilder
+            .set_app_name("Project Girigara")
+            .set_engine_name("Girigara Engine")
+            .require_api_version(1, 3, 0);
+        if (withValidation) {
+            instBuilder
+                .request_validation_layers(true)
+                .use_default_debug_messenger();
+        }
+        return instBuilder.build();
+    };
+
+    auto instRet = buildInstance(enableValidation);
+    if (!instRet && enableValidation) {
+        m_logger.warn("[VulkanContext] 啟用 Validation / Debug Messenger 建立 VkInstance 失敗 (" +
+                      instRet.error().message() + ")，自動降級為停用驗證層重試。");
+        instRet = buildInstance(false);
+    }
 
     if (!instRet) {
         throw std::runtime_error("[VulkanContext] Failed to create VkInstance: " + instRet.error().message());

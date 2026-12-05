@@ -103,17 +103,29 @@ WIN_CROSS_BIN_LDFLAGS = -mwindows -Wl,--subsystem,windows \
                         -L$(WIN_CROSS_PREFIX)/lib -static-libgcc -static-libstdc++ \
                         -Wl,-Bstatic -lstdc++ -lpthread -Wl,-Bdynamic
 
-.DEFAULT_GOAL := linux
+.DEFAULT_GOAL := all
+
+# ==========================================
+# 全平台一次建置 (Linux ELF + Windows EXE + Android APK)
+# ==========================================
+all:
+	$(MAKE) linux
+	$(MAKE) win64
+	$(MAKE) android-apk
+	@echo "==> 已完成三平台建置："
+	@echo "    - Linux ELF   : $(LINUX_BIN_TARGET)"
+	@echo "    - Windows EXE : $(WIN_CROSS_BIN_TARGET)"
+	@echo "    - Android APK : $(ANDROID_APK_SIGNED)"
 
 # ==========================================
 # Linux 建置目標
 # ==========================================
-linux: $(LINUX_LIB_TARGET) $(LINUX_BIN_TARGET) copy_runtime_linux
+linux: sync_engine_linux $(LINUX_LIB_TARGET) $(LINUX_BIN_TARGET) copy_runtime_linux
 
-$(ENGINE_LINUX_LIB):
+sync_engine_linux:
 	$(MAKE) -C $(ENGINE_ROOT) linux-lib-fanchfe
 
-$(LINUX_LIB_TARGET): $(ENGINE_LINUX_LIB) $(LINUX_LIB_OBJS)
+$(LINUX_LIB_TARGET): sync_engine_linux $(LINUX_LIB_OBJS)
 	@mkdir -p $(dir $@)
 	$(CXX) $(LINUX_LIB_OBJS) -o $@ $(LINUX_LIB_LDFLAGS)
 
@@ -125,7 +137,7 @@ $(LINUX_OBJ_DIR)/%.o: src/%.cpp
 	@mkdir -p $(dir $@)
 	$(CXX) $(CXXFLAGS) -c $< -o $@
 
-copy_runtime_linux: $(ENGINE_LINUX_LIB)
+copy_runtime_linux: sync_engine_linux
 	@mkdir -p $(LINUX_OUT_DIR)/assets/shaders
 	@cp --remove-destination $(ENGINE_LINUX_LIB) $(LINUX_OUT_DIR)/
 	@cp --remove-destination $(ENGINE_ROOT)/assets/shaders/*.spv $(LINUX_OUT_DIR)/assets/shaders/
@@ -198,13 +210,13 @@ android-apk: android $(ANDROID_KEYSTORE)
 # ==========================================
 # Windows 64-bit 交叉編譯目標 (-mwindows 純圖形視窗無小黑框)
 # ==========================================
-win64: $(WIN_CROSS_LIB_TARGET) $(WIN_CROSS_BIN_TARGET) copy_runtime_win64
+win64: sync_engine_win64 $(WIN_CROSS_LIB_TARGET) $(WIN_CROSS_BIN_TARGET) copy_runtime_win64
 	@echo "==> 已完成 Windows 64-bit 圖形版（-mwindows 無小黑框）：$(WIN_CROSS_BIN_TARGET)"
 
-$(ENGINE_WIN_DLL) $(ENGINE_WIN_IMPLIB):
+sync_engine_win64:
 	$(MAKE) -C $(ENGINE_ROOT) win64-lib-fanchfe
 
-$(WIN_CROSS_LIB_TARGET): $(ENGINE_WIN_IMPLIB) $(WIN_CROSS_LIB_OBJS)
+$(WIN_CROSS_LIB_TARGET): sync_engine_win64 $(WIN_CROSS_LIB_OBJS)
 	@mkdir -p $(dir $@)
 	$(WIN_CROSS_CXX) $(WIN_CROSS_LIB_OBJS) -o $@ $(WIN_CROSS_LIB_LDFLAGS)
 
@@ -220,7 +232,7 @@ $(WIN_CROSS_OBJ_DIR)/bin_%.o: src/%.cpp
 	@mkdir -p $(dir $@)
 	$(WIN_CROSS_CXX) $(WIN_CROSS_BASE_CXXFLAGS) -c $< -o $@
 
-copy_runtime_win64: $(ENGINE_WIN_DLL)
+copy_runtime_win64: sync_engine_win64
 	@mkdir -p $(WIN_CROSS_OUT_DIR)/assets/shaders
 	@cp --remove-destination $(ENGINE_WIN_DLL) $(WIN_CROSS_OUT_DIR)/
 	@cp --remove-destination $(ENGINE_ROOT)/assets/shaders/*.spv $(WIN_CROSS_OUT_DIR)/assets/shaders/
@@ -234,4 +246,4 @@ clean:
 
 -include $(DEPS)
 
-.PHONY: linux win64 android android-apk check_android_env copy_runtime_linux copy_runtime_win64 clean
+.PHONY: all linux win64 android android-apk sync_engine_linux sync_engine_win64 sync_engine_android check_android_env copy_runtime_linux copy_runtime_win64 clean

@@ -257,7 +257,12 @@ void Girigara::initGraphicalSubsystems() {
 #ifndef __ANDROID__
     m_glfw = std::make_unique<GlfwContext>();
 #endif
-    m_vkCtx = std::make_unique<VulkanContext>(*m_context->logger, true);
+#ifdef __ANDROID__
+    constexpr bool enableVkValidation = false;
+#else
+    constexpr bool enableVkValidation = true;
+#endif
+    m_vkCtx = std::make_unique<VulkanContext>(*m_context->logger, enableVkValidation);
 
 #ifdef __ANDROID__
     auto mainWin = std::make_unique<AndroidWindow>(

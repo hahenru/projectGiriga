@@ -148,6 +148,19 @@ void AndroidWindow::createSurfaceAndSwapchain(ANativeWindow* nativeWindow) {
     int h = ANativeWindow_getHeight(m_nativeWindow);
     if (w <= 0 || h <= 0) return;
 
+    VkSurfaceCapabilitiesKHR caps{};
+    vkGetPhysicalDeviceSurfaceCapabilitiesKHR(m_vkCtx.getPhysicalDevice(), m_surface, &caps);
+    VkCompositeAlphaFlagBitsKHR compositeAlpha = VK_COMPOSITE_ALPHA_OPAQUE_BIT_KHR;
+    if (!(caps.supportedCompositeAlpha & VK_COMPOSITE_ALPHA_OPAQUE_BIT_KHR)) {
+        if (caps.supportedCompositeAlpha & VK_COMPOSITE_ALPHA_INHERIT_BIT_KHR) {
+            compositeAlpha = VK_COMPOSITE_ALPHA_INHERIT_BIT_KHR;
+        } else if (caps.supportedCompositeAlpha & VK_COMPOSITE_ALPHA_PRE_MULTIPLIED_BIT_KHR) {
+            compositeAlpha = VK_COMPOSITE_ALPHA_PRE_MULTIPLIED_BIT_KHR;
+        } else if (caps.supportedCompositeAlpha & VK_COMPOSITE_ALPHA_POST_MULTIPLIED_BIT_KHR) {
+            compositeAlpha = VK_COMPOSITE_ALPHA_POST_MULTIPLIED_BIT_KHR;
+        }
+    }
+
     vkb::SwapchainBuilder builder{
         m_vkCtx.getPhysicalDevice(),
         m_vkCtx.getDevice(),
@@ -159,8 +172,8 @@ void AndroidWindow::createSurfaceAndSwapchain(ANativeWindow* nativeWindow) {
         .add_fallback_format({ VK_FORMAT_R8G8B8A8_UNORM, VK_COLOR_SPACE_SRGB_NONLINEAR_KHR })
         .set_desired_present_mode(VK_PRESENT_MODE_FIFO_KHR)
         .set_pre_transform_flags(VK_SURFACE_TRANSFORM_IDENTITY_BIT_KHR)
+        .set_composite_alpha_flags(compositeAlpha)
         .set_desired_extent(static_cast<uint32_t>(w), static_cast<uint32_t>(h))
-        .add_image_usage_flags(VK_IMAGE_USAGE_TRANSFER_DST_BIT)
         .build();
 
     if (!swapRet) {
@@ -354,7 +367,7 @@ void AndroidWindow::endFrame(uint32_t imageIndex) {
     presentInfo.pImageIndices = &imageIndex;
 
     VkResult res = vkQueuePresentKHR(m_vkCtx.getPresentQueue(), &presentInfo);
-    if (res == VK_ERROR_OUT_OF_DATE_KHR || res == VK_SUBOPTIMAL_KHR) {
+    if (res == VK_ERROR_OUT_OF_DATE_KHR) {
         recreateSwapchain();
     }
 
