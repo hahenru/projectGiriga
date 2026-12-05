@@ -1,0 +1,31 @@
+<?xml version="1.0" encoding="utf-8"?>
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    package="com.hahenru.enging.girigara.v1.official.provider"
+    android:versionCode="1"
+    android:versionName="1">
+
+    <!-- 最低 Android 13 (API 33)，目標 Android 16 (API 36) -->
+    <uses-sdk
+        android:minSdkVersion="33"
+        android:targetSdkVersion="36" />
+
+    <!-- extractNativeLibs="true"：安裝時將 lib/arm64-v8a/*.so 解壓至 nativeLibraryDir 供其他 App 直接 dlopen -->
+    <application
+        android:label="Girigara Engine Provider"
+        android:allowBackup="false"
+        android:extractNativeLibs="true"
+        android:hasCode="true">
+
+        <activity
+            android:name="com.hahenru.enging.girigara.v1.official.provider.ProviderActivity"
+            android:exported="true"
+            android:screenOrientation="portrait"
+            android:theme="@android:style/Theme.Material.Light.NoActionBar">
+
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity>
+    </application>
+</manifest>

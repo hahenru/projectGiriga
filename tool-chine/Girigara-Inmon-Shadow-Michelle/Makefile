@@ -1,7 +1,8 @@
 TARGET_BASE := Girigara-Inmon-Shadow-Michelle
 SRC         := GirigaraInmonShadowMichelle.cpp
 HDR         := GirigaraInmonShadowMichelle.hpp
-BUILD_DIR   := build
+TOOL_NAME   := $(notdir $(CURDIR))
+BUILD_DIR   ?= ../../build/tool-chine/$(TOOL_NAME)
 
 CXX_COMMON_FLAGS := -std=c++23 -O2 -Wall -Wextra -Wpedantic
 SHARED_FLAGS     := -shared -DGIRIGARA_BUILD_SHARED
