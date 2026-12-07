@@ -244,6 +244,7 @@ namespace {
                     continue;
                 }
                 std::string name(st.m_filename);
+                std::replace(name.begin(), name.end(), '\\', '/');
                 // 略過舊的 JAR v1 簽章檔
                 if (name.rfind("META-INF/", 0) == 0 &&
                     (endsWithCaseInsensitive(name, ".SF") ||

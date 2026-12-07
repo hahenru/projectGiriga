@@ -108,7 +108,7 @@ ANDROID_LDFLAGS  = -shared -Wl,--no-undefined -u ANativeActivity_onCreate -L$(EN
 ANDROID_GAME_SRC = $(GAME_LIB_SRC) src/GomokuAndroidMain.cpp
 ANDROID_LIB_OBJS = $(patsubst src/%.cpp, $(ANDROID_OBJ_DIR)/%.o, $(ANDROID_GAME_SRC)) $(ANDROID_GLUE_OBJ)
 
-DEPS = $(LINUX_LIB_OBJS:.o=.d) $(LINUX_BIN_OBJS:.o=.d) $(ANDROID_LIB_OBJS:.o=.d) $(WIN_CROSS_LIB_OBJS:.o=.d) $(WIN_CROSS_BIN_OBJS:.o=.d)
+DEPS = $(LINUX_LIB_OBJS:.o=.d) $(LINUX_BIN_OBJS:.o=.d) $(ANDROID_LIB_OBJS:.o=.d) $(WIN_CROSS_LIB_OBJS:.o=.d) $(WIN_CROSS_BIN_OBJS:.o=.d) $(WIN_NAT_LIB_OBJS:.o=.d) $(WIN_NAT_BIN_OBJS:.o=.d)
 
 # ==========================================
 # [3] Windows 64-bit 交叉編譯設定 (build/win64_cross/, -mwindows 無小黑框)
@@ -138,12 +138,45 @@ WIN_CROSS_BIN_LDFLAGS = -mwindows -Wl,--subsystem,windows \
                         -L$(WIN_CROSS_PREFIX)/lib -static-libgcc -static-libstdc++ \
                         -Wl,-Bstatic -lstdc++ -lpthread -Wl,-Bdynamic
 
+# ==========================================
+# [4] Windows 64-bit 原生編譯設定 (MinGW-w64, build/win64_native/)
+# ==========================================
+WIN_NAT_SYSROOT    ?= $(if $(CXX_PATH),$(subst \,/,$(CXX_PATH))/x86-64,)
+WIN_NAT_CXX         = g++
+WIN_NAT_OUT_DIR     = build/win64_native
+WIN_NAT_OBJ_DIR     = $(WIN_NAT_OUT_DIR)/obj
+WIN_NAT_LIB_TARGET  = $(WIN_NAT_OUT_DIR)/game1.dll
+WIN_NAT_LIB_IMPLIB  = $(WIN_NAT_OUT_DIR)/libgame1.dll.a
+WIN_NAT_BIN_TARGET  = $(WIN_NAT_OUT_DIR)/gomoku.exe
+ENGINE_WIN_NAT_DIR  = $(ENGINE_ROOT)/build/win64_native
+ENGINE_WIN_NAT_DLL  = $(ENGINE_WIN_NAT_DIR)/fanchfe.dll
+
+WIN_NAT_BASE_CXXFLAGS = -O2 -std=c++23 -MMD -MP -DGIRIGARA_USE_SHARED \
+                        -I./include -I$(ENGINE_ROOT)/include \
+                        -I"$(VULKAN_SDK)/Include" -I"$(VULKAN_SDK)/Include/vma" \
+                        $(if $(WIN_NAT_SYSROOT),-I"$(WIN_NAT_SYSROOT)/include" -I"$(WIN_NAT_SYSROOT)/include/freetype2")
+WIN_NAT_LIB_OBJS = $(patsubst src/%.cpp, $(WIN_NAT_OBJ_DIR)/%.o, $(GAME_LIB_SRC))
+WIN_NAT_BIN_OBJS = $(patsubst src/%.cpp, $(WIN_NAT_OBJ_DIR)/bin_%.o, $(LAUNCHER_SRC))
+
+WIN_NAT_LIB_LDFLAGS = -shared -Wl,--out-implib,$(WIN_NAT_LIB_IMPLIB) \
+                      -L$(ENGINE_WIN_NAT_DIR) -lfanchfe \
+                      $(if $(WIN_NAT_SYSROOT),-L"$(WIN_NAT_SYSROOT)/lib") -lpthread
+WIN_NAT_BIN_LDFLAGS = -mwindows -Wl,--subsystem,windows \
+                      -L$(WIN_NAT_OUT_DIR) -L$(ENGINE_WIN_NAT_DIR) -lgame1 -lfanchfe -lpthread
+
 .DEFAULT_GOAL := all
 
 # ==========================================
-# 全平台一次建置 (Linux ELF + Windows EXE + Android APK)
+# 全平台一次建置 (Linux: 全三平台 / Windows: Win64 原生 + Android APK)
 # ==========================================
 all:
+ifeq ($(OS),Windows_NT)
+	$(MAKE) win64-native
+	$(MAKE) android-apk
+	@echo "==> 已完成 Windows 原生與 Android 建置："
+	@echo "    - Windows EXE : $(WIN_NAT_BIN_TARGET)"
+	@echo "    - Android APK : $(ANDROID_APK_SIGNED)"
+else
 	$(MAKE) linux
 	$(MAKE) win64
 	$(MAKE) android-apk
@@ -151,6 +184,7 @@ all:
 	@echo "    - Linux ELF   : $(LINUX_BIN_TARGET)"
 	@echo "    - Windows EXE : $(WIN_CROSS_BIN_TARGET)"
 	@echo "    - Android APK : $(ANDROID_APK_SIGNED)"
+endif
 
 # ==========================================
 # Linux 建置目標
@@ -291,11 +325,58 @@ copy_runtime_win64: sync_engine_win64
 	@if [ -d "$(GAME_ASSETS_DIR)" ]; then cp -r --remove-destination $(GAME_ASSETS_DIR)/. $(WIN_CROSS_OUT_DIR)/assets/; fi
 
 # ==========================================
+# Windows 64-bit 原生編譯目標 (MinGW-w64, -mwindows 無小黑框)
+# ==========================================
+win64-native: sync_engine_win64_native $(WIN_NAT_LIB_TARGET) $(WIN_NAT_BIN_TARGET) copy_runtime_win64_native
+	@echo "==> 已完成 Windows 64-bit 原生圖形版：$(WIN_NAT_BIN_TARGET)"
+
+sync_engine_win64_native:
+	$(MAKE) -C $(ENGINE_ROOT) win64-native-lib-fanchfe
+
+$(WIN_NAT_LIB_TARGET): sync_engine_win64_native $(WIN_NAT_LIB_OBJS)
+	$(call ANDROID_MKDIR,$(dir $@))
+	$(WIN_NAT_CXX) $(WIN_NAT_LIB_OBJS) -o $@ $(WIN_NAT_LIB_LDFLAGS)
+
+$(WIN_NAT_BIN_TARGET): $(WIN_NAT_LIB_TARGET) $(WIN_NAT_BIN_OBJS)
+	$(call ANDROID_MKDIR,$(dir $@))
+	$(WIN_NAT_CXX) $(WIN_NAT_BIN_OBJS) -o $@ $(WIN_NAT_BIN_LDFLAGS)
+
+$(WIN_NAT_OBJ_DIR)/%.o: src/%.cpp
+	$(call ANDROID_MKDIR,$(dir $@))
+	$(WIN_NAT_CXX) $(WIN_NAT_BASE_CXXFLAGS) -DGOMOKU_BUILD_SHARED -c $< -o $@
+
+$(WIN_NAT_OBJ_DIR)/bin_%.o: src/%.cpp
+	$(call ANDROID_MKDIR,$(dir $@))
+	$(WIN_NAT_CXX) $(WIN_NAT_BASE_CXXFLAGS) -c $< -o $@
+
+copy_runtime_win64_native: sync_engine_win64_native
+ifeq ($(OS),Windows_NT)
+	@if not exist "$(subst /,\,$(WIN_NAT_OUT_DIR)/assets/shaders)" mkdir "$(subst /,\,$(WIN_NAT_OUT_DIR)/assets/shaders)"
+	@copy /Y "$(subst /,\,$(ENGINE_WIN_NAT_DLL))" "$(subst /,\,$(WIN_NAT_OUT_DIR))\" >nul
+	@for /f "delims=" %%i in ('where $(WIN_NAT_CXX)') do @( \
+		if exist "%%~dpilibgcc_s_seh-1.dll" copy /Y "%%~dpilibgcc_s_seh-1.dll" "$(subst /,\,$(WIN_NAT_OUT_DIR))\" >nul & \
+		if exist "%%~dpilibstdc++-6.dll" copy /Y "%%~dpilibstdc++-6.dll" "$(subst /,\,$(WIN_NAT_OUT_DIR))\" >nul & \
+		if exist "%%~dpilibwinpthread-1.dll" copy /Y "%%~dpilibwinpthread-1.dll" "$(subst /,\,$(WIN_NAT_OUT_DIR))\" >nul \
+	)
+	@copy /Y "$(subst /,\,$(ENGINE_ROOT)/assets/shaders)\*.spv" "$(subst /,\,$(WIN_NAT_OUT_DIR)/assets/shaders)\" >nul
+	@if exist "$(subst /,\,$(GAME_ASSETS_DIR))" xcopy /E /I /Q /Y "$(subst /,\,$(GAME_ASSETS_DIR))" "$(subst /,\,$(WIN_NAT_OUT_DIR)/assets)" >nul
+else
+	@mkdir -p $(WIN_NAT_OUT_DIR)/assets/shaders
+	@cp --remove-destination $(ENGINE_WIN_NAT_DLL) $(WIN_NAT_OUT_DIR)/
+	@cp --remove-destination $(ENGINE_ROOT)/assets/shaders/*.spv $(WIN_NAT_OUT_DIR)/assets/shaders/
+	@if [ -d "$(GAME_ASSETS_DIR)" ]; then cp -r --remove-destination $(GAME_ASSETS_DIR)/. $(WIN_NAT_OUT_DIR)/assets/; fi
+endif
+
+# ==========================================
 # 清理與輔助
 # ==========================================
 clean:
+ifeq ($(OS),Windows_NT)
+	@if exist build rmdir /S /Q build
+else
 	rm -rf build
+endif
 
 -include $(DEPS)
 
-.PHONY: all linux win64 android android-apk sync_engine_linux sync_engine_win64 sync_engine_android check_android_env copy_runtime_linux copy_runtime_win64 clean
+.PHONY: all linux win64 win64-native android android-apk sync_engine_linux sync_engine_win64 sync_engine_win64_native sync_engine_android check_android_env copy_runtime_linux copy_runtime_win64 copy_runtime_win64_native clean
