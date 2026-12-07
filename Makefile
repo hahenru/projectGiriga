@@ -143,7 +143,11 @@ tool-chine-all:
 	done
 
 tool-michelle-all:
-	$(MAKE) -C tool-chine/Girigara-Inmon-Shadow-Michelle BUILD_DIR="$(CURDIR)/$(ROOT_BUILD_DIR)/tool-chine/Girigara-Inmon-Shadow-Michelle" all
+ifeq ($(HOST_OS),Windows)
+	$(MAKE) -C tool-chine/Girigara-Inmon-Shadow-Michelle BUILD_DIR="$(CURDIR)/$(ROOT_BUILD_DIR)/tool-chine/Girigara-Inmon-Shadow-Michelle" win64-all
+else
+	$(MAKE) -C tool-chine/Girigara-Inmon-Shadow-Michelle BUILD_DIR="$(CURDIR)/$(ROOT_BUILD_DIR)/tool-chine/Girigara-Inmon-Shadow-Michelle" linux-all
+endif
 
 # ==========================================
 # 清理與輔助工具 (跨平台相容)

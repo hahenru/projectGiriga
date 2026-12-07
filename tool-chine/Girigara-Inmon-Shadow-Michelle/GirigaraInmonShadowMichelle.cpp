@@ -1,15 +1,21 @@
 #include "GirigaraInmonShadowMichelle.hpp"
 
+#include <algorithm>
 #include <array>
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
 #include <filesystem>
+#include <fstream>
 #include <iostream>
+#include <limits>
+#include <map>
 #include <memory>
 #include <string>
 #include <vector>
+
+#include <miniz/miniz.h>
 
 #include <openssl/bn.h>
 #include <openssl/core_names.h>
@@ -33,6 +39,7 @@ namespace {
     struct Pkcs12Deleter { void operator()(PKCS12* p12) const noexcept { if (p12) PKCS12_free(p12); } };
     struct FileCloser { void operator()(std::FILE* fp) const noexcept { if (fp) std::fclose(fp); } };
     struct OpenSslFreeDeleter { void operator()(void* ptr) const noexcept { if (ptr != nullptr) { OPENSSL_free(ptr); } } };
+    struct MzFreeDeleter { void operator()(void* ptr) const noexcept { if (ptr != nullptr) { mz_free(ptr); } } };
 
     using BnPtr = std::unique_ptr<BIGNUM, BnDeleter>;
     using BnCtxPtr = std::unique_ptr<BN_CTX, BnCtxDeleter>;
@@ -45,29 +52,29 @@ namespace {
     using Pkcs12Ptr = std::unique_ptr<PKCS12, Pkcs12Deleter>;
     using FilePtr = std::unique_ptr<std::FILE, FileCloser>;
 
+    constexpr std::uint32_t kSigAlgRsaPkcs1V15Sha256 = 0x0103U;
+    constexpr std::uint32_t kLineageMagic = 0x3eff39d1U;
+    constexpr std::uint32_t kLineageVersion = 1U;
+    constexpr std::uint32_t kApkSigSchemeV3BlockId = 0xf05368c0U;
+    constexpr std::uint32_t kProofOfRotationAttrId = 0x3ba06f8cU;
+    constexpr std::uint32_t kVerityPaddingBlockId = 0x42726577U;
+    constexpr std::size_t kChunkSizeBytes = 1024U * 1024U; // 1 MiB
+    constexpr std::size_t kSoAlignmentBytes = 16384U;      // 16 KiB (相容 4 KiB 與 Android 15/16 16 KiB 分頁)
+    constexpr std::size_t kDefaultUncompressedAlign = 4U;
+
+    struct KeyCertPair {
+        EvpPkeyPtr pkey;
+        X509Ptr cert;
+    };
+
     void printOpenSslErrors(const std::string& context) {
         std::cerr << "[OpenSSL Error] " << context << "\n";
         ERR_print_errors_fp(stderr);
     }
 
-    std::string shellQuote(const std::string& arg) {
-        #ifdef _WIN32
-        std::string escaped = "\"";
-        for (char c : arg) {
-            if (c == '\"') escaped += "\\\"";
-            else escaped += c;
-        }
-        escaped += "\"";
-        return escaped;
-        #else
-        std::string escaped = "'";
-        for (char c : arg) {
-            if (c == '\'') escaped += "'\\''";
-            else escaped += c;
-        }
-        escaped += "'";
-        return escaped;
-        #endif
+    void appendUint16LE(std::vector<std::uint8_t>& buf, std::uint16_t val) {
+        buf.push_back(static_cast<std::uint8_t>(val & 0xFFU));
+        buf.push_back(static_cast<std::uint8_t>((val >> 8) & 0xFFU));
     }
 
     void appendUint32LE(std::vector<std::uint8_t>& buf, std::uint32_t val) {
@@ -75,6 +82,439 @@ namespace {
         buf.push_back(static_cast<std::uint8_t>((val >> 8) & 0xFFU));
         buf.push_back(static_cast<std::uint8_t>((val >> 16) & 0xFFU));
         buf.push_back(static_cast<std::uint8_t>((val >> 24) & 0xFFU));
+    }
+
+    void appendUint64LE(std::vector<std::uint8_t>& buf, std::uint64_t val) {
+        for (int i = 0; i < 8; ++i) {
+            buf.push_back(static_cast<std::uint8_t>((val >> (i * 8)) & 0xFFULL));
+        }
+    }
+
+    void writeUint32LEAt(std::vector<std::uint8_t>& buf, std::size_t offset, std::uint32_t val) {
+        buf[offset + 0] = static_cast<std::uint8_t>(val & 0xFFU);
+        buf[offset + 1] = static_cast<std::uint8_t>((val >> 8) & 0xFFU);
+        buf[offset + 2] = static_cast<std::uint8_t>((val >> 16) & 0xFFU);
+        buf[offset + 3] = static_cast<std::uint8_t>((val >> 24) & 0xFFU);
+    }
+
+    std::uint16_t readUint16LE(const std::uint8_t* ptr) {
+        return static_cast<std::uint16_t>(ptr[0]) |
+               (static_cast<std::uint16_t>(ptr[1]) << 8);
+    }
+
+    std::uint32_t readUint32LE(const std::uint8_t* ptr) {
+        return static_cast<std::uint32_t>(ptr[0]) |
+               (static_cast<std::uint32_t>(ptr[1]) << 8) |
+               (static_cast<std::uint32_t>(ptr[2]) << 16) |
+               (static_cast<std::uint32_t>(ptr[3]) << 24);
+    }
+
+    void appendLengthPrefixedBytes(std::vector<std::uint8_t>& dst, const std::uint8_t* data, std::size_t len) {
+        appendUint32LE(dst, static_cast<std::uint32_t>(len));
+        dst.insert(dst.end(), data, data + len);
+    }
+
+    void appendLengthPrefixedVec(std::vector<std::uint8_t>& dst, const std::vector<std::uint8_t>& src) {
+        appendLengthPrefixedBytes(dst, src.data(), src.size());
+    }
+
+    bool endsWithCaseInsensitive(const std::string& str, const std::string& suffix) {
+        if (str.size() < suffix.size()) return false;
+        const std::size_t offset = str.size() - suffix.size();
+        for (std::size_t i = 0; i < suffix.size(); ++i) {
+            char a = str[offset + i];
+            char b = suffix[i];
+            if (a >= 'A' && a <= 'Z') a = static_cast<char>(a - 'A' + 'a');
+            if (b >= 'A' && b <= 'Z') b = static_cast<char>(b - 'A' + 'a');
+            if (a != b) return false;
+        }
+        return true;
+    }
+
+    bool readWholeFile(const std::string& path, std::vector<std::uint8_t>& outBytes) {
+        std::ifstream ifs(path, std::ios::binary | std::ios::ate);
+        if (!ifs) {
+            std::cerr << "[Error] Cannot open file for reading: " << path << "\n";
+            return false;
+        }
+        const std::streamsize sz = ifs.tellg();
+        if (sz < 0) return false;
+        outBytes.resize(static_cast<std::size_t>(sz));
+        ifs.seekg(0, std::ios::beg);
+        if (sz > 0 && !ifs.read(reinterpret_cast<char*>(outBytes.data()), sz)) {
+            std::cerr << "[Error] Failed reading file: " << path << "\n";
+            return false;
+        }
+        return true;
+    }
+
+    bool writeWholeFile(const std::string& path, const std::vector<std::uint8_t>& bytes) {
+        const std::filesystem::path outPath(path);
+        if (outPath.has_parent_path()) {
+            std::error_code ec;
+            std::filesystem::create_directories(outPath.parent_path(), ec);
+        }
+        FilePtr fp(std::fopen(path.c_str(), "wb"));
+        if (!fp) {
+            std::cerr << "[Error] Cannot open file for writing: " << path << "\n";
+            return false;
+        }
+        if (!bytes.empty() && std::fwrite(bytes.data(), 1, bytes.size(), fp.get()) != bytes.size()) {
+            std::cerr << "[Error] Failed writing complete file: " << path << "\n";
+            return false;
+        }
+        return true;
+    }
+
+    bool signRsaPkcs1Sha256(EVP_PKEY* pkey, const std::vector<std::uint8_t>& data, std::vector<std::uint8_t>& outSig) {
+        std::unique_ptr<EVP_MD_CTX, decltype(&EVP_MD_CTX_free)> mdCtx(EVP_MD_CTX_new(), &EVP_MD_CTX_free);
+        if (!mdCtx || EVP_DigestSignInit(mdCtx.get(), nullptr, EVP_sha256(), nullptr, pkey) <= 0) {
+            printOpenSslErrors("EVP_DigestSignInit");
+            return false;
+        }
+        std::size_t sigLen = 0;
+        if (EVP_DigestSign(mdCtx.get(), nullptr, &sigLen, data.data(), data.size()) <= 0) {
+            printOpenSslErrors("EVP_DigestSign(size)");
+            return false;
+        }
+        outSig.resize(sigLen);
+        if (EVP_DigestSign(mdCtx.get(), outSig.data(), &sigLen, data.data(), data.size()) <= 0) {
+            printOpenSslErrors("EVP_DigestSign(data)");
+            return false;
+        }
+        outSig.resize(sigLen);
+        return true;
+    }
+
+    bool encodeX509Der(X509* cert, std::vector<std::uint8_t>& outDer) {
+        unsigned char* raw = nullptr;
+        const int len = i2d_X509(cert, &raw);
+        if (len <= 0 || raw == nullptr) {
+            printOpenSslErrors("i2d_X509");
+            return false;
+        }
+        std::unique_ptr<unsigned char, OpenSslFreeDeleter> guard(raw);
+        outDer.assign(raw, raw + len);
+        return true;
+    }
+
+    bool encodeSpkiDer(EVP_PKEY* pkey, std::vector<std::uint8_t>& outSpki) {
+        unsigned char* raw = nullptr;
+        const int len = i2d_PUBKEY(pkey, &raw);
+        if (len <= 0 || raw == nullptr) {
+            printOpenSslErrors("i2d_PUBKEY");
+            return false;
+        }
+        std::unique_ptr<unsigned char, OpenSslFreeDeleter> guard(raw);
+        outSpki.assign(raw, raw + len);
+        return true;
+    }
+
+    struct ZipEntryInput {
+        std::string name;
+        std::vector<std::uint8_t> rawData;
+        bool forceStore = false;
+        std::size_t alignment = 1U;
+    };
+
+    // 使用 miniz 讀取現有 APK（與選填的 staging 目錄）並重新封裝為 4B / 16KiB 對齊的確定性 ZIP
+    bool packAndAlignApkBytes(
+        const std::string& baseApkPath,
+        const std::string& stageDirPath,
+        std::vector<std::uint8_t>& outZipBytes) {
+
+        std::map<std::string, ZipEntryInput> entries;
+
+        // 1. 若有基礎 APK，以 miniz 讀取其中所有檔案（自動排除舊 META-INF 簽章檔）
+        if (!baseApkPath.empty()) {
+            mz_zip_archive reader{};
+            if (!mz_zip_reader_init_file(&reader, baseApkPath.c_str(), 0)) {
+                std::cerr << "[Error] miniz failed to open base APK: " << baseApkPath << "\n";
+                return false;
+            }
+            const mz_uint numFiles = mz_zip_reader_get_num_files(&reader);
+            for (mz_uint i = 0; i < numFiles; ++i) {
+                mz_zip_archive_file_stat st{};
+                if (!mz_zip_reader_file_stat(&reader, i, &st)) {
+                    mz_zip_reader_end(&reader);
+                    std::cerr << "[Error] miniz failed to stat entry " << i << "\n";
+                    return false;
+                }
+                if (mz_zip_reader_is_file_a_directory(&reader, i)) {
+                    continue;
+                }
+                std::string name(st.m_filename);
+                // 略過舊的 JAR v1 簽章檔
+                if (name.rfind("META-INF/", 0) == 0 &&
+                    (endsWithCaseInsensitive(name, ".SF") ||
+                     endsWithCaseInsensitive(name, ".RSA") ||
+                     endsWithCaseInsensitive(name, ".DSA") ||
+                     endsWithCaseInsensitive(name, ".EC") ||
+                     name == "META-INF/MANIFEST.MF")) {
+                    continue;
+                }
+
+                std::size_t uncompSize = 0;
+                void* rawPtr = mz_zip_reader_extract_to_heap(&reader, i, &uncompSize, 0);
+                if (rawPtr == nullptr && st.m_uncomp_size > 0) {
+                    mz_zip_reader_end(&reader);
+                    std::cerr << "[Error] miniz failed to extract entry: " << name << "\n";
+                    return false;
+                }
+                std::unique_ptr<void, MzFreeDeleter> guard(rawPtr);
+
+                ZipEntryInput item;
+                item.name = name;
+                if (rawPtr != nullptr && uncompSize > 0) {
+                    const auto* bytes = static_cast<const std::uint8_t*>(rawPtr);
+                    item.rawData.assign(bytes, bytes + uncompSize);
+                }
+                // 保留原本不壓縮檔的 STORE 屬性（例如 resources.arsc 與 *.so）
+                if (endsWithCaseInsensitive(name, ".so")) {
+                    item.forceStore = true;
+                    item.alignment = kSoAlignmentBytes;
+                } else if (endsWithCaseInsensitive(name, ".arsc") || st.m_method == 0) {
+                    item.forceStore = true;
+                    item.alignment = kDefaultUncompressedAlign;
+                }
+                entries[name] = std::move(item);
+            }
+            mz_zip_reader_end(&reader);
+        }
+
+        // 2. 若提供 staging 目錄（如含 lib/arm64-v8a/*.so, classes.dex, assets/*），合併進 APK
+        if (!stageDirPath.empty()) {
+            const std::filesystem::path stageRoot(stageDirPath);
+            if (!std::filesystem::exists(stageRoot) || !std::filesystem::is_directory(stageRoot)) {
+                std::cerr << "[Error] Stage directory not found: " << stageDirPath << "\n";
+                return false;
+            }
+            for (const auto& dirEntry : std::filesystem::recursive_directory_iterator(stageRoot)) {
+                if (!dirEntry.is_regular_file()) continue;
+                std::filesystem::path relPath = std::filesystem::relative(dirEntry.path(), stageRoot);
+                std::string zipName = relPath.generic_string();
+
+                ZipEntryInput item;
+                item.name = zipName;
+                if (!readWholeFile(dirEntry.path().string(), item.rawData)) {
+                    return false;
+                }
+                if (endsWithCaseInsensitive(zipName, ".so")) {
+                    item.forceStore = true;
+                    item.alignment = kSoAlignmentBytes;
+                } else if (endsWithCaseInsensitive(zipName, ".arsc")) {
+                    item.forceStore = true;
+                    item.alignment = kDefaultUncompressedAlign;
+                }
+                entries[zipName] = std::move(item);
+            }
+        }
+
+        if (entries.empty()) {
+            std::cerr << "[Error] No entries to pack into APK.\n";
+            return false;
+        }
+
+        // 3. 寫出確定性且已對齊的 ZIP（固定時間戳 1980-01-01 00:00:00）
+        struct CentralDirRecord {
+            std::string name;
+            std::uint16_t method = 0;
+            std::uint32_t crc32 = 0;
+            std::uint32_t compSize = 0;
+            std::uint32_t uncompSize = 0;
+            std::uint32_t localHeaderOffset = 0;
+        };
+
+        outZipBytes.clear();
+        std::vector<CentralDirRecord> cdRecords;
+        cdRecords.reserve(entries.size());
+
+        constexpr std::uint16_t kFixedDosTime = 0x0000U;
+        constexpr std::uint16_t kFixedDosDate = 0x0021U; // 1980-01-01
+
+        for (const auto& [name, item] : entries) {
+            const std::uint32_t crc = static_cast<std::uint32_t>(
+                mz_crc32(MZ_CRC32_INIT, item.rawData.data(), item.rawData.size()));
+
+            std::uint16_t method = 0; // STORE
+            std::vector<std::uint8_t> payload;
+            std::size_t align = item.alignment;
+
+            if (!item.forceStore && !item.rawData.empty()) {
+                std::size_t compLen = 0;
+                // Raw DEFLATE（無 zlib header），使用標準壓縮等級
+                void* compPtr = tdefl_compress_mem_to_heap(
+                    item.rawData.data(), item.rawData.size(), &compLen, TDEFL_DEFAULT_MAX_PROBES);
+                if (compPtr != nullptr) {
+                    std::unique_ptr<void, MzFreeDeleter> guard(compPtr);
+                    if (compLen < item.rawData.size()) {
+                        method = 8; // DEFLATE
+                        const auto* bytes = static_cast<const std::uint8_t*>(compPtr);
+                        payload.assign(bytes, bytes + compLen);
+                        align = 1U;
+                    }
+                }
+            }
+
+            if (method == 0) {
+                payload = item.rawData;
+                if (align < kDefaultUncompressedAlign) {
+                    align = kDefaultUncompressedAlign;
+                }
+            }
+
+            const std::size_t localHeaderOffset = outZipBytes.size();
+            const std::size_t dataOffsetWithoutPad = localHeaderOffset + 30U + name.size();
+            const std::size_t padLen = (align > 1U)
+                ? ((align - (dataOffsetWithoutPad % align)) % align)
+                : 0U;
+
+            // Local File Header (30 bytes + name + extra padding)
+            appendUint32LE(outZipBytes, 0x04034b50U);
+            appendUint16LE(outZipBytes, 20U); // version needed: 2.0
+            appendUint16LE(outZipBytes, 0U);  // general purpose bit flag
+            appendUint16LE(outZipBytes, method);
+            appendUint16LE(outZipBytes, kFixedDosTime);
+            appendUint16LE(outZipBytes, kFixedDosDate);
+            appendUint32LE(outZipBytes, crc);
+            appendUint32LE(outZipBytes, static_cast<std::uint32_t>(payload.size()));
+            appendUint32LE(outZipBytes, static_cast<std::uint32_t>(item.rawData.size()));
+            appendUint16LE(outZipBytes, static_cast<std::uint16_t>(name.size()));
+            appendUint16LE(outZipBytes, static_cast<std::uint16_t>(padLen));
+            outZipBytes.insert(outZipBytes.end(), name.begin(), name.end());
+            outZipBytes.insert(outZipBytes.end(), padLen, 0x00U);
+            outZipBytes.insert(outZipBytes.end(), payload.begin(), payload.end());
+
+            CentralDirRecord rec;
+            rec.name = name;
+            rec.method = method;
+            rec.crc32 = crc;
+            rec.compSize = static_cast<std::uint32_t>(payload.size());
+            rec.uncompSize = static_cast<std::uint32_t>(item.rawData.size());
+            rec.localHeaderOffset = static_cast<std::uint32_t>(localHeaderOffset);
+            cdRecords.push_back(std::move(rec));
+        }
+
+        const std::size_t cdOffset = outZipBytes.size();
+        for (const auto& rec : cdRecords) {
+            appendUint32LE(outZipBytes, 0x02014b50U);
+            appendUint16LE(outZipBytes, 20U); // version made by
+            appendUint16LE(outZipBytes, 20U); // version needed
+            appendUint16LE(outZipBytes, 0U);  // flags
+            appendUint16LE(outZipBytes, rec.method);
+            appendUint16LE(outZipBytes, kFixedDosTime);
+            appendUint16LE(outZipBytes, kFixedDosDate);
+            appendUint32LE(outZipBytes, rec.crc32);
+            appendUint32LE(outZipBytes, rec.compSize);
+            appendUint32LE(outZipBytes, rec.uncompSize);
+            appendUint16LE(outZipBytes, static_cast<std::uint16_t>(rec.name.size()));
+            appendUint16LE(outZipBytes, 0U); // extra len
+            appendUint16LE(outZipBytes, 0U); // comment len
+            appendUint16LE(outZipBytes, 0U); // disk number start
+            appendUint16LE(outZipBytes, 0U); // internal file attrs
+            appendUint32LE(outZipBytes, 0U); // external file attrs
+            appendUint32LE(outZipBytes, rec.localHeaderOffset);
+            outZipBytes.insert(outZipBytes.end(), rec.name.begin(), rec.name.end());
+        }
+        const std::size_t cdSize = outZipBytes.size() - cdOffset;
+
+        // End of Central Directory (22 bytes)
+        appendUint32LE(outZipBytes, 0x06054b50U);
+        appendUint16LE(outZipBytes, 0U); // disk number
+        appendUint16LE(outZipBytes, 0U); // disk with CD
+        appendUint16LE(outZipBytes, static_cast<std::uint16_t>(cdRecords.size()));
+        appendUint16LE(outZipBytes, static_cast<std::uint16_t>(cdRecords.size()));
+        appendUint32LE(outZipBytes, static_cast<std::uint32_t>(cdSize));
+        appendUint32LE(outZipBytes, static_cast<std::uint32_t>(cdOffset));
+        appendUint16LE(outZipBytes, 0U); // comment length
+
+        return true;
+    }
+
+    // 定位 ZIP EoCD 與 Central Directory Offset
+    bool findZipSections(const std::vector<std::uint8_t>& zipBytes, std::size_t& outCdOffset, std::size_t& outEocdOffset) {
+        if (zipBytes.size() < 22U) return false;
+        const std::size_t maxComment = std::min<std::size_t>(65535U, zipBytes.size() - 22U);
+        for (std::size_t commentLen = 0; commentLen <= maxComment; ++commentLen) {
+            const std::size_t pos = zipBytes.size() - 22U - commentLen;
+            if (readUint32LE(zipBytes.data() + pos) == 0x06054b50U) {
+                const std::uint16_t actualCommentLen = readUint16LE(zipBytes.data() + pos + 20U);
+                if (actualCommentLen == commentLen) {
+                    outEocdOffset = pos;
+                    outCdOffset = static_cast<std::size_t>(readUint32LE(zipBytes.data() + pos + 16U));
+                    return outCdOffset <= outEocdOffset;
+                }
+            }
+        }
+        return false;
+    }
+
+    // APK Signature Scheme v3 專用的 1 MiB Chunked SHA-256 雜湊
+    bool computeChunkedSha256(
+        const std::vector<std::uint8_t>& zipBytes,
+        std::size_t cdOffset,
+        std::size_t eocdOffset,
+        std::array<std::uint8_t, 32>& outRootDigest) {
+
+        struct Slice {
+            const std::uint8_t* ptr;
+            std::size_t len;
+        };
+        const std::array<Slice, 3> sections = {{
+            { zipBytes.data(), cdOffset },
+            { zipBytes.data() + cdOffset, eocdOffset - cdOffset },
+            { zipBytes.data() + eocdOffset, zipBytes.size() - eocdOffset }
+        }};
+
+        std::vector<std::uint8_t> topLevelInput;
+        topLevelInput.reserve(5U + 32U * 64U);
+        topLevelInput.push_back(0x5aU);
+        appendUint32LE(topLevelInput, 0U); // totalChunkCount placeholder
+
+        std::uint32_t totalChunks = 0;
+        std::unique_ptr<EVP_MD_CTX, decltype(&EVP_MD_CTX_free)> mdCtx(EVP_MD_CTX_new(), &EVP_MD_CTX_free);
+        if (!mdCtx) {
+            printOpenSslErrors("EVP_MD_CTX_new");
+            return false;
+        }
+
+        for (const auto& sec : sections) {
+            std::size_t offset = 0;
+            while (offset < sec.len) {
+                const std::size_t chunkLen = std::min<std::size_t>(kChunkSizeBytes, sec.len - offset);
+                std::array<std::uint8_t, 5> header{};
+                header[0] = 0xa5U;
+                header[1] = static_cast<std::uint8_t>(chunkLen & 0xFFU);
+                header[2] = static_cast<std::uint8_t>((chunkLen >> 8) & 0xFFU);
+                header[3] = static_cast<std::uint8_t>((chunkLen >> 16) & 0xFFU);
+                header[4] = static_cast<std::uint8_t>((chunkLen >> 24) & 0xFFU);
+
+                std::array<std::uint8_t, 32> chunkDigest{};
+                unsigned int digestLen = 0;
+                if (EVP_DigestInit_ex(mdCtx.get(), EVP_sha256(), nullptr) != 1 ||
+                    EVP_DigestUpdate(mdCtx.get(), header.data(), header.size()) != 1 ||
+                    EVP_DigestUpdate(mdCtx.get(), sec.ptr + offset, chunkLen) != 1 ||
+                    EVP_DigestFinal_ex(mdCtx.get(), chunkDigest.data(), &digestLen) != 1 ||
+                    digestLen != 32U) {
+                    printOpenSslErrors("Chunked SHA-256");
+                    return false;
+                }
+
+                topLevelInput.insert(topLevelInput.end(), chunkDigest.begin(), chunkDigest.end());
+                offset += chunkLen;
+                ++totalChunks;
+            }
+        }
+
+        writeUint32LEAt(topLevelInput, 1U, totalChunks);
+
+        unsigned int rootLen = 0;
+        if (EVP_Digest(topLevelInput.data(), topLevelInput.size(), outRootDigest.data(), &rootLen, EVP_sha256(), nullptr) != 1 ||
+            rootLen != 32U) {
+            printOpenSslErrors("Top-level SHA-256");
+            return false;
+        }
+        return true;
     }
 
     class MichelleShadow_InmonGenerator_MeanwhileGirigara {
@@ -96,213 +536,302 @@ namespace {
             const std::string& commonName,
             const std::string& saltPrefix) const {
 
-                if (seed.empty()) {
-                    std::cerr << "[Error] Seed must not be empty.\n";
-                    return false;
-                }
-                if (keystorePath.empty() || keyAlias.empty()) {
-                    std::cerr << "[Error] Keystore path and keyAlias must not be empty.\n";
-                    return false;
-                }
-                if (countryCode.size() != 2) {
-                    std::cerr << "[Error] countryCode must be strictly 2 ASCII letters (ISO 3166-1 alpha-2).\n";
-                    return false;
-                }
+            (void)notBeforeUtc; // 統一改以 notBeforeEpoch 經 ASN1_TIME_adj 符合 RFC 5280 時間編碼
 
-                const std::string saltContext = saltPrefix + "::" + keyAlias + "::" + commonName;
-                std::array<std::uint8_t, 64> masterMaterial{};
-                if (PKCS5_PBKDF2_HMAC(seed.data(),
-                    static_cast<int>(seed.size()),
-                                      reinterpret_cast<const unsigned char*>(saltContext.data()),
-                                      static_cast<int>(saltContext.size()),
-                                      pbkdf2Iterations,
-                                      EVP_sha512(),
-                                      static_cast<int>(masterMaterial.size()),
-                                      masterMaterial.data()) != 1) {
-                    printOpenSslErrors("PKCS5_PBKDF2_HMAC");
+            if (seed.empty()) {
+                std::cerr << "[Error] Seed must not be empty.\n";
                 return false;
-                                      }
-
-                                      EvpPkeyPtr pkey = deriveDeterministicRsa2048(masterMaterial);
-                                      if (!pkey) {
-                                          return false;
-                                      }
-
-                                      X509Ptr cert = createSelfSignedCert(
-                                          pkey.get(), serialNumber, notBeforeUtc, notBeforeEpoch, validDays,
-                                                                          countryCode, organization, commonName);
-                                      if (!cert) {
-                                          return false;
-                                      }
-
-                                      return writePkcs12File(keystorePath, password, keyAlias, pkey.get(), cert.get());
+            }
+            if (keystorePath.empty() || keyAlias.empty()) {
+                std::cerr << "[Error] Keystore path and keyAlias must not be empty.\n";
+                return false;
+            }
+            if (countryCode.size() != 2) {
+                std::cerr << "[Error] countryCode must be strictly 2 ASCII letters (ISO 3166-1 alpha-2).\n";
+                return false;
             }
 
-            bool signApkCore(
-                const std::string& keystorePath,
-                const std::string& password,
-                const std::string& keyAlias,
-                const std::string& unsignedApkPath,
-                const std::string& signedApkPath,
-                const std::string& lineagePath,
-                int rotationMinSdkVersion) const {
+            const std::string saltContext = saltPrefix + "::" + keyAlias + "::" + commonName;
+            std::array<std::uint8_t, 64> masterMaterial{};
+            if (PKCS5_PBKDF2_HMAC(seed.data(),
+                                  static_cast<int>(seed.size()),
+                                  reinterpret_cast<const unsigned char*>(saltContext.data()),
+                                  static_cast<int>(saltContext.size()),
+                                  pbkdf2Iterations,
+                                  EVP_sha512(),
+                                  static_cast<int>(masterMaterial.size()),
+                                  masterMaterial.data()) != 1) {
+                printOpenSslErrors("PKCS5_PBKDF2_HMAC");
+                return false;
+            }
 
-                    if (!std::filesystem::exists(keystorePath)) {
-                        std::cerr << "[Error] Keystore not found: " << keystorePath << "\n";
-                        return false;
-                    }
-                    if (!std::filesystem::exists(unsignedApkPath)) {
-                        std::cerr << "[Error] Input APK not found: " << unsignedApkPath << "\n";
-                        return false;
-                    }
+            EvpPkeyPtr pkey = deriveDeterministicRsa2048(masterMaterial);
+            if (!pkey) {
+                return false;
+            }
 
-                    const std::filesystem::path outPath(signedApkPath);
-                    if (outPath.has_parent_path()) {
-                        std::error_code ec;
-                        std::filesystem::create_directories(outPath.parent_path(), ec);
-                    }
+            X509Ptr cert = createSelfSignedCert(
+                pkey.get(), serialNumber, notBeforeEpoch, validDays,
+                countryCode, organization, commonName);
+            if (!cert) {
+                return false;
+            }
 
-                    std::string cmd = "apksigner sign";
-                    cmd += " --ks " + shellQuote(keystorePath);
-                    cmd += " --ks-type PKCS12";
-                    cmd += " --ks-key-alias " + shellQuote(keyAlias);
-                    cmd += " --ks-pass " + shellQuote("pass:" + password);
+            return writePkcs12File(keystorePath, password, keyAlias, pkey.get(), cert.get());
+        }
 
-                    if (!lineagePath.empty()) {
-                        if (!std::filesystem::exists(lineagePath)) {
-                            std::cerr << "[Error] Lineage file not found: " << lineagePath << "\n";
-                            return false;
-                        }
-                        cmd += " --lineage " + shellQuote(lineagePath);
-                        if (rotationMinSdkVersion >= 28) {
-                            cmd += " --rotation-min-sdk-version " + std::to_string(rotationMinSdkVersion);
-                        }
-                    }
+        // 純內建 OpenSSL + miniz：自動 4B/16KiB 對齊並僅使用 APK Signature Scheme v3 簽章（不含 v2）
+        bool signApkCore(
+            const std::string& keystorePath,
+            const std::string& password,
+            const std::string& keyAlias,
+            const std::string& unsignedApkPath,
+            const std::string& signedApkPath,
+            const std::string& lineagePath,
+            int rotationMinSdkVersion) const {
 
-                    cmd += " --out " + shellQuote(signedApkPath);
-                    cmd += " " + shellQuote(unsignedApkPath);
+            if (!std::filesystem::exists(keystorePath)) {
+                std::cerr << "[Error] Keystore not found: " << keystorePath << "\n";
+                return false;
+            }
+            if (!std::filesystem::exists(unsignedApkPath)) {
+                std::cerr << "[Error] Input APK not found: " << unsignedApkPath << "\n";
+                return false;
+            }
 
-                    const int rc = std::system(cmd.c_str());
-                    if (rc != 0) {
-                        std::cerr << "[Error] apksigner failed with exit code: " << rc << "\n";
-                        return false;
-                    }
-                    return true;
+            KeyCertPair kc = loadKeyAndCertFromPkcs12(keystorePath, password, keyAlias);
+            if (!kc.pkey || !kc.cert) {
+                return false;
+            }
+
+            // 1. 先透過 miniz 重新封裝並對齊（*.so 16KiB, *.arsc 4B，且清除舊簽章區塊）
+            std::vector<std::uint8_t> alignedZip;
+            if (!packAndAlignApkBytes(unsignedApkPath, "", alignedZip)) {
+                return false;
+            }
+
+            std::size_t cdOffset = 0;
+            std::size_t eocdOffset = 0;
+            if (!findZipSections(alignedZip, cdOffset, eocdOffset)) {
+                std::cerr << "[Error] Failed to locate ZIP Central Directory / EoCD.\n";
+                return false;
+            }
+
+            // 2. 計算 APK Signature Scheme v3 的 1 MiB Chunked SHA-256 摘要
+            std::array<std::uint8_t, 32> rootDigest{};
+            if (!computeChunkedSha256(alignedZip, cdOffset, eocdOffset, rootDigest)) {
+                return false;
+            }
+
+            // 3. 匯出 X.509 憑證 DER 與 SPKI 公鑰 DER
+            std::vector<std::uint8_t> certDer;
+            std::vector<std::uint8_t> spkiDer;
+            if (!encodeX509Der(kc.cert.get(), certDer) || !encodeSpkiDer(kc.pkey.get(), spkiDer)) {
+                return false;
+            }
+
+            // 4. 若提供血統書，讀取並驗證 MAGIC / VERSION，擷取 Proof-of-Rotation Payload（跳過 4-byte MAGIC）
+            std::vector<std::uint8_t> proofOfRotationPayload;
+            if (!lineagePath.empty()) {
+                std::vector<std::uint8_t> lineageBytes;
+                if (!readWholeFile(lineagePath, lineageBytes)) {
+                    return false;
+                }
+                if (lineageBytes.size() < 8U ||
+                    readUint32LE(lineageBytes.data()) != kLineageMagic ||
+                    readUint32LE(lineageBytes.data() + 4U) != kLineageVersion) {
+                    std::cerr << "[Error] Invalid Android SigningCertificateLineage file: " << lineagePath << "\n";
+                    return false;
+                }
+                proofOfRotationPayload.assign(lineageBytes.begin() + 4, lineageBytes.end());
+            }
+
+            // 5. 組裝 APK Signature Scheme v3 Signer（嚴格僅建構 v3，不建構 v2）
+            const std::uint32_t minSdk = (rotationMinSdkVersion >= 28)
+                ? static_cast<std::uint32_t>(rotationMinSdkVersion)
+                : 28U;
+            constexpr std::uint32_t kMaxSdk = static_cast<std::uint32_t>(std::numeric_limits<std::int32_t>::max());
+
+            // 5a. signedData
+            std::vector<std::uint8_t> digestEntry;
+            appendUint32LE(digestEntry, kSigAlgRsaPkcs1V15Sha256);
+            appendLengthPrefixedBytes(digestEntry, rootDigest.data(), rootDigest.size());
+
+            std::vector<std::uint8_t> digestsSeq;
+            appendLengthPrefixedVec(digestsSeq, digestEntry);
+
+            std::vector<std::uint8_t> certsSeq;
+            appendLengthPrefixedVec(certsSeq, certDer);
+
+            std::vector<std::uint8_t> additionalAttrsSeq;
+            if (!proofOfRotationPayload.empty()) {
+                std::vector<std::uint8_t> porAttr;
+                appendUint32LE(porAttr, kProofOfRotationAttrId);
+                porAttr.insert(porAttr.end(), proofOfRotationPayload.begin(), proofOfRotationPayload.end());
+                appendLengthPrefixedVec(additionalAttrsSeq, porAttr);
+            }
+
+            std::vector<std::uint8_t> signedData;
+            appendLengthPrefixedVec(signedData, digestsSeq);
+            appendLengthPrefixedVec(signedData, certsSeq);
+            appendUint32LE(signedData, minSdk);
+            appendUint32LE(signedData, kMaxSdk);
+            appendLengthPrefixedVec(signedData, additionalAttrsSeq);
+
+            // 5b. 對 signedData 簽章
+            std::vector<std::uint8_t> signatureBytes;
+            if (!signRsaPkcs1Sha256(kc.pkey.get(), signedData, signatureBytes)) {
+                return false;
+            }
+
+            std::vector<std::uint8_t> sigEntry;
+            appendUint32LE(sigEntry, kSigAlgRsaPkcs1V15Sha256);
+            appendLengthPrefixedVec(sigEntry, signatureBytes);
+
+            std::vector<std::uint8_t> sigsSeq;
+            appendLengthPrefixedVec(sigsSeq, sigEntry);
+
+            // 5c. 組合單一 v3 signer
+            std::vector<std::uint8_t> v3Signer;
+            appendLengthPrefixedVec(v3Signer, signedData);
+            appendUint32LE(v3Signer, minSdk);
+            appendUint32LE(v3Signer, kMaxSdk);
+            appendLengthPrefixedVec(v3Signer, sigsSeq);
+            appendLengthPrefixedVec(v3Signer, spkiDer);
+
+            // 5d. 組合 v3 Block 值（signers sequence）
+            std::vector<std::uint8_t> v3SignersSeq;
+            appendLengthPrefixedVec(v3SignersSeq, v3Signer);
+
+            std::vector<std::uint8_t> v3BlockValue;
+            appendLengthPrefixedVec(v3BlockValue, v3SignersSeq);
+
+            // 6. 封裝成 APK Signing Block（僅含 v3 pair + 4096-byte 對齊 padding pair）
+            std::vector<std::uint8_t> pairs;
+            appendUint64LE(pairs, static_cast<std::uint64_t>(4U + v3BlockValue.size()));
+            appendUint32LE(pairs, kApkSigSchemeV3BlockId);
+            pairs.insert(pairs.end(), v3BlockValue.begin(), v3BlockValue.end());
+
+            // 計算 4096-byte Verity Padding（使整體 APK Signing Block 長度為 4096 倍數）
+            constexpr std::size_t kSigningBlockAlign = 4096U;
+            const std::size_t rawTotalSize = 8U + pairs.size() + 8U + 16U;
+            const std::size_t rem = rawTotalSize % kSigningBlockAlign;
+            if (rem != 0U) {
+                std::size_t padTotal = kSigningBlockAlign - rem;
+                if (padTotal < 12U) {
+                    padTotal += kSigningBlockAlign;
+                }
+                const std::size_t padValueLen = padTotal - 12U; // 8 (pair_len) + 4 (pair_id)
+                appendUint64LE(pairs, static_cast<std::uint64_t>(4U + padValueLen));
+                appendUint32LE(pairs, kVerityPaddingBlockId);
+                pairs.insert(pairs.end(), padValueLen, 0x00U);
+            }
+
+            const std::uint64_t sizeOfBlock = static_cast<std::uint64_t>(pairs.size() + 8U + 16U);
+            std::vector<std::uint8_t> signingBlock;
+            signingBlock.reserve(static_cast<std::size_t>(8U + sizeOfBlock));
+            appendUint64LE(signingBlock, sizeOfBlock);
+            signingBlock.insert(signingBlock.end(), pairs.begin(), pairs.end());
+            appendUint64LE(signingBlock, sizeOfBlock);
+            static constexpr char kApkSigMagic[16] = {
+                'A','P','K',' ','S','i','g',' ','B','l','o','c','k',' ','4','2'
+            };
+            signingBlock.insert(signingBlock.end(), kApkSigMagic, kApkSigMagic + 16);
+
+            // 7. 將 APK Signing Block 插入 ZIP Entries 與 Central Directory 之間，並更新 EoCD 的 CD Offset
+            std::vector<std::uint8_t> finalApk;
+            finalApk.reserve(alignedZip.size() + signingBlock.size());
+            finalApk.insert(finalApk.end(), alignedZip.begin(), alignedZip.begin() + static_cast<std::ptrdiff_t>(cdOffset));
+            finalApk.insert(finalApk.end(), signingBlock.begin(), signingBlock.end());
+            finalApk.insert(finalApk.end(), alignedZip.begin() + static_cast<std::ptrdiff_t>(cdOffset), alignedZip.end());
+
+            const std::size_t newCdOffset = cdOffset + signingBlock.size();
+            const std::size_t newEocdOffset = eocdOffset + signingBlock.size();
+            writeUint32LEAt(finalApk, newEocdOffset + 16U, static_cast<std::uint32_t>(newCdOffset));
+
+            return writeWholeFile(signedApkPath, finalApk);
+        }
+
+        // 原生 OpenSSL 產生 100% 符合 AOSP SigningCertificateLineage v1 規範的二進位血統證書
+        bool buildLineageCore(
+            const std::string& outputLineagePath,
+            const std::vector<std::string>& keystorePaths,
+            const std::vector<std::string>& passwords,
+            const std::vector<std::string>& keyAliases,
+            const std::vector<std::uint32_t>& capabilitiesFlags) const {
+
+            const std::size_t count = keystorePaths.size();
+            if (count < 2 || passwords.size() != count || keyAliases.size() != count || capabilitiesFlags.size() != count) {
+                std::cerr << "[Error] Lineage requires at least 2 keystores and matching vector sizes.\n";
+                return false;
+            }
+
+            std::vector<KeyCertPair> keyCerts;
+            keyCerts.reserve(count);
+            for (std::size_t i = 0; i < count; ++i) {
+                KeyCertPair kc = loadKeyAndCertFromPkcs12(keystorePaths[i], passwords[i], keyAliases[i]);
+                if (!kc.pkey || !kc.cert) {
+                    return false;
+                }
+                keyCerts.push_back(std::move(kc));
+            }
+
+            // Android SigningCertificateLineage File Format:
+            // [uint32_le MAGIC = 0x3eff39d1][uint32_le VERSION = 1][len-prefixed node_0][len-prefixed node_1]...
+            std::vector<std::uint8_t> lineageBlob;
+            appendUint32LE(lineageBlob, kLineageMagic);
+            appendUint32LE(lineageBlob, kLineageVersion);
+
+            for (std::size_t i = 0; i < count; ++i) {
+                std::vector<std::uint8_t> certDer;
+                if (!encodeX509Der(keyCerts[i].cert.get(), certDer)) {
+                    return false;
                 }
 
-                // 原生 OpenSSL 產生 Android APK Signature Scheme v3 SigningCertificateLineage 二進位血統檔案
-                bool buildLineageCore(
-                    const std::string& outputLineagePath,
-                    const std::vector<std::string>& keystorePaths,
-                    const std::vector<std::string>& passwords,
-                    const std::vector<std::string>& keyAliases,
-                    const std::vector<std::uint32_t>& capabilitiesFlags) const {
+                // parentSigAlg: 前一把金鑰簽署本節點所使用的演算法（創始節點為 0）
+                const std::uint32_t parentSigAlg = (i == 0) ? 0U : kSigAlgRsaPkcs1V15Sha256;
+                // nextSigAlg: 本節點用來簽署下一個節點的演算法（最後一個節點為 0）
+                const std::uint32_t nextSigAlg = (i + 1 < count) ? kSigAlgRsaPkcs1V15Sha256 : 0U;
 
-                        const std::size_t count = keystorePaths.size();
-                        if (count < 2 || passwords.size() != count || keyAliases.size() != count || capabilitiesFlags.size() != count) {
-                            std::cerr << "[Error] Lineage requires at least 2 keystores and matching vector sizes.\n";
-                            return false;
-                        }
+                // signedData = [uint32_le certDerLen][certDer][uint32_le parentSigAlg]
+                std::vector<std::uint8_t> signedData;
+                appendLengthPrefixedVec(signedData, certDer);
+                appendUint32LE(signedData, parentSigAlg);
 
-                        std::vector<EvpPkeyPtr> keys;
-                        keys.reserve(count);
-                        for (std::size_t i = 0; i < count; ++i) {
-                            EvpPkeyPtr k = loadPrivateKeyFromPkcs12(keystorePaths[i], passwords[i], keyAliases[i]);
-                            if (!k) {
-                                return false;
-                            }
-                            keys.push_back(std::move(k));
-                        }
-
-                        // Android SigningCertificateLineage Binary Format (Magic: 0x3eff39d1, Version: 1)
-                        std::vector<std::uint8_t> lineageBlob;
-                        appendUint32LE(lineageBlob, 0x3eff39d1U);
-                        appendUint32LE(lineageBlob, 1U);
-                        appendUint32LE(lineageBlob, static_cast<std::uint32_t>(count));
-
-                        for (std::size_t i = 0; i < count; ++i) {
-                            // 匯出 X.509 SubjectPublicKeyInfo (DER)
-                            unsigned char* spkiRaw = nullptr;
-                            const int spkiLen = i2d_PUBKEY(keys[i].get(), &spkiRaw);
-                            if (spkiLen <= 0 || spkiRaw == nullptr) {
-                                printOpenSslErrors("i2d_PUBKEY");
-                                return false;
-                            }
-                            std::unique_ptr<unsigned char, OpenSslFreeDeleter> spkiGuard(spkiRaw);
-
-                            // 建構 signedData 區塊: [uint32_t spkiLen][spkiBytes][uint32_t flags]
-                            std::vector<std::uint8_t> signedData;
-                            appendUint32LE(signedData, static_cast<std::uint32_t>(spkiLen));
-                            signedData.insert(signedData.end(), spkiRaw, spkiRaw + spkiLen);
-                            appendUint32LE(signedData, capabilitiesFlags[i]);
-
-                            // 寫入 [uint32_t signedDataLen][signedData]
-                            appendUint32LE(lineageBlob, static_cast<std::uint32_t>(signedData.size()));
-                            lineageBlob.insert(lineageBlob.end(), signedData.begin(), signedData.end());
-
-                            if (i == 0) {
-                                // 創始節點無前驅簽章: signatureAlgorithm = 0, signatureLen = 0
-                                appendUint32LE(lineageBlob, 0U);
-                                appendUint32LE(lineageBlob, 0U);
-                            } else {
-                                // 使用前一把私鑰 (keys[i - 1]) 對目前節點的 signedData 進行 RSA PKCS#1 v1.5 SHA-256 (0x0103) 確定性簽章
-                                EvpCtxPtr mdCtxCtx;
-                                std::unique_ptr<EVP_MD_CTX, decltype(&EVP_MD_CTX_free)> mdCtx(EVP_MD_CTX_new(), &EVP_MD_CTX_free);
-                                if (!mdCtx || EVP_DigestSignInit(mdCtx.get(), nullptr, EVP_sha256(), nullptr, keys[i - 1].get()) <= 0) {
-                                    printOpenSslErrors("EVP_DigestSignInit");
-                                    return false;
-                                }
-
-                                std::size_t sigLen = 0;
-                                if (EVP_DigestSign(mdCtx.get(), nullptr, &sigLen, signedData.data(), signedData.size()) <= 0) {
-                                    printOpenSslErrors("EVP_DigestSign(size)");
-                                    return false;
-                                }
-
-                                std::vector<std::uint8_t> sigBytes(sigLen);
-                                if (EVP_DigestSign(mdCtx.get(), sigBytes.data(), &sigLen, signedData.data(), signedData.size()) <= 0) {
-                                    printOpenSslErrors("EVP_DigestSign(data)");
-                                    return false;
-                                }
-                                sigBytes.resize(sigLen);
-
-                                // 0x0103 = SIGNATURE_RSA_PKCS1_V1_5_WITH_SHA256
-                                appendUint32LE(lineageBlob, 0x0103U);
-                                appendUint32LE(lineageBlob, static_cast<std::uint32_t>(sigBytes.size()));
-                                lineageBlob.insert(lineageBlob.end(), sigBytes.begin(), sigBytes.end());
-                            }
-                        }
-
-                        const std::filesystem::path outPath(outputLineagePath);
-                        if (outPath.has_parent_path()) {
-                            std::error_code ec;
-                            std::filesystem::create_directories(outPath.parent_path(), ec);
-                        }
-
-                        FilePtr fp(std::fopen(outputLineagePath.c_str(), "wb"));
-                        if (!fp) {
-                            std::cerr << "[Error] Cannot open lineage output file: " << outputLineagePath << "\n";
-                            return false;
-                        }
-                        if (std::fwrite(lineageBlob.data(), 1, lineageBlob.size(), fp.get()) != lineageBlob.size()) {
-                            std::cerr << "[Error] Failed writing complete lineage blob.\n";
-                            return false;
-                        }
-                        return true;
+                // signature = 由前一把私鑰 (keyCerts[i - 1]) 對 signedData 簽章（創始節點為空）
+                std::vector<std::uint8_t> sigBytes;
+                if (i > 0) {
+                    if (!signRsaPkcs1Sha256(keyCerts[i - 1].pkey.get(), signedData, sigBytes)) {
+                        return false;
                     }
+                }
+
+                // node = [len][signedData] + [uint32_le flags] + [uint32_le nextSigAlg] + [len][signature]
+                std::vector<std::uint8_t> nodeBytes;
+                appendLengthPrefixedVec(nodeBytes, signedData);
+                appendUint32LE(nodeBytes, capabilitiesFlags[i]);
+                appendUint32LE(nodeBytes, nextSigAlg);
+                appendLengthPrefixedVec(nodeBytes, sigBytes);
+
+                appendLengthPrefixedVec(lineageBlob, nodeBytes);
+            }
+
+            return writeWholeFile(outputLineagePath, lineageBlob);
+        }
 
     private:
-        EvpPkeyPtr loadPrivateKeyFromPkcs12(const std::string& path, const std::string& password, const std::string& expectedAlias) const {
+        KeyCertPair loadKeyAndCertFromPkcs12(const std::string& path, const std::string& password, const std::string& expectedAlias) const {
+            KeyCertPair result;
             FilePtr fp(std::fopen(path.c_str(), "rb"));
             if (!fp) {
                 std::cerr << "[Error] Cannot open PKCS12 file: " << path << "\n";
-                return nullptr;
+                return result;
             }
 
             Pkcs12Ptr p12(d2i_PKCS12_fp(fp.get(), nullptr));
             if (!p12) {
                 printOpenSslErrors("d2i_PKCS12_fp");
-                return nullptr;
+                return result;
             }
 
             EVP_PKEY* rawPkey = nullptr;
@@ -310,7 +839,11 @@ namespace {
             STACK_OF(X509)* rawCa = nullptr;
             if (PKCS12_parse(p12.get(), password.c_str(), &rawPkey, &rawCert, &rawCa) != 1) {
                 printOpenSslErrors("PKCS12_parse(" + path + ")");
-                return nullptr;
+                return result;
+            }
+
+            if (rawCa != nullptr) {
+                sk_X509_pop_free(rawCa, X509_free);
             }
 
             if (rawCert != nullptr) {
@@ -318,206 +851,224 @@ namespace {
                 const unsigned char* aliasData = X509_alias_get0(rawCert, &aliasLen);
                 if (aliasData != nullptr && aliasLen > 0) {
                     const std::string actualAlias(reinterpret_cast<const char*>(aliasData), static_cast<std::size_t>(aliasLen));
-                    if (actualAlias != expectedAlias) {
+                    if (!expectedAlias.empty() && actualAlias != expectedAlias) {
                         std::cerr << "[Warning] Alias mismatch in " << path << ": expected '" << expectedAlias << "', got '" << actualAlias << "'\n";
                     }
                 }
-                X509_free(rawCert);
-            }
-            if (rawCa != nullptr) {
-                sk_X509_pop_free(rawCa, X509_free);
             }
 
-            return EvpPkeyPtr(rawPkey);
+            result.pkey.reset(rawPkey);
+            result.cert.reset(rawCert);
+            if (!result.pkey || !result.cert) {
+                std::cerr << "[Error] PKCS12 file missing private key or certificate: " << path << "\n";
+                result.pkey.reset();
+                result.cert.reset();
+            }
+            return result;
         }
 
         BnPtr findDeterministicPrime1024(const std::array<std::uint8_t, 64>& masterMaterial,
                                          std::uint32_t domainTag,
                                          BN_CTX* bnCtx) const {
-                                             std::array<std::uint8_t, 128> candidateBytes{};
-                                             for (std::uint32_t block = 0; block < 2; ++block) {
-                                                 std::array<std::uint8_t, 64 + 8> input{};
-                                                 std::memcpy(input.data(), masterMaterial.data(), masterMaterial.size());
-                                                 std::memcpy(input.data() + 64, &domainTag, sizeof(domainTag));
-                                                 std::memcpy(input.data() + 68, &block, sizeof(block));
+            std::array<std::uint8_t, 128> candidateBytes{};
+            for (std::uint32_t block = 0; block < 2; ++block) {
+                std::array<std::uint8_t, 64 + 8> input{};
+                std::memcpy(input.data(), masterMaterial.data(), masterMaterial.size());
+                // 明確採用 Little-Endian 編碼確保跨平台一致性
+                input[64] = static_cast<std::uint8_t>(domainTag & 0xFFU);
+                input[65] = static_cast<std::uint8_t>((domainTag >> 8) & 0xFFU);
+                input[66] = static_cast<std::uint8_t>((domainTag >> 16) & 0xFFU);
+                input[67] = static_cast<std::uint8_t>((domainTag >> 24) & 0xFFU);
+                input[68] = static_cast<std::uint8_t>(block & 0xFFU);
+                input[69] = static_cast<std::uint8_t>((block >> 8) & 0xFFU);
+                input[70] = static_cast<std::uint8_t>((block >> 16) & 0xFFU);
+                input[71] = static_cast<std::uint8_t>((block >> 24) & 0xFFU);
 
-                                                 unsigned int outLen = 0;
-                                                 if (EVP_Digest(input.data(), input.size(), candidateBytes.data() + (block * 64), &outLen, EVP_sha512(), nullptr) != 1) {
-                                                     printOpenSslErrors("EVP_Digest(SHA-512)");
-                                                     return nullptr;
-                                                 }
-                                             }
+                unsigned int outLen = 0;
+                if (EVP_Digest(input.data(), input.size(), candidateBytes.data() + (block * 64), &outLen, EVP_sha512(), nullptr) != 1) {
+                    printOpenSslErrors("EVP_Digest(SHA-512)");
+                    return nullptr;
+                }
+            }
 
-                                             candidateBytes[0] |= 0xC0U;
-                                             candidateBytes[127] |= 0x01U;
+            candidateBytes[0] |= 0xC0U;
+            candidateBytes[127] |= 0x01U;
 
-                                             BnPtr prime(BN_bin2bn(candidateBytes.data(), static_cast<int>(candidateBytes.size()), nullptr));
-                                             if (!prime) return nullptr;
+            BnPtr prime(BN_bin2bn(candidateBytes.data(), static_cast<int>(candidateBytes.size()), nullptr));
+            BnPtr pMinus1(BN_new());
+            if (!prime || !pMinus1) return nullptr;
 
-                                             while (BN_check_prime(prime.get(), bnCtx, nullptr) != 1) {
-                                                 if (BN_add_word(prime.get(), 2) != 1) return nullptr;
-                                             }
-                                             return prime;
-                                         }
+            for (;;) {
+                if (BN_check_prime(prime.get(), bnCtx, nullptr) == 1) {
+                    // 確保 gcd(65537, prime - 1) == 1
+                    if (BN_sub(pMinus1.get(), prime.get(), BN_value_one()) != 1) return nullptr;
+                    if (BN_mod_word(pMinus1.get(), 65537UL) != 0UL) {
+                        return prime;
+                    }
+                }
+                if (BN_add_word(prime.get(), 2) != 1) return nullptr;
+            }
+        }
 
-                                         EvpPkeyPtr deriveDeterministicRsa2048(const std::array<std::uint8_t, 64>& masterMaterial) const {
-                                             BnCtxPtr bnCtx(BN_CTX_new());
-                                             if (!bnCtx) return nullptr;
+        EvpPkeyPtr deriveDeterministicRsa2048(const std::array<std::uint8_t, 64>& masterMaterial) const {
+            BnCtxPtr bnCtx(BN_CTX_new());
+            if (!bnCtx) return nullptr;
 
-                                             BnPtr p = findDeterministicPrime1024(masterMaterial, 1U, bnCtx.get());
-                                             BnPtr q = findDeterministicPrime1024(masterMaterial, 2U, bnCtx.get());
-                                             if (!p || !q) return nullptr;
+            BnPtr p = findDeterministicPrime1024(masterMaterial, 1U, bnCtx.get());
+            BnPtr q = findDeterministicPrime1024(masterMaterial, 2U, bnCtx.get());
+            if (!p || !q) return nullptr;
 
-                                             if (BN_cmp(p.get(), q.get()) < 0) {
-                                                 BIGNUM* rawP = p.release();
-                                                 BIGNUM* rawQ = q.release();
-                                                 p.reset(rawQ);
-                                                 q.reset(rawP);
-                                             }
+            if (BN_cmp(p.get(), q.get()) < 0) {
+                BIGNUM* rawP = p.release();
+                BIGNUM* rawQ = q.release();
+                p.reset(rawQ);
+                q.reset(rawP);
+            }
 
-                                             BnPtr n(BN_new()), e(BN_new()), d(BN_new());
-                                             BnPtr p1(BN_new()), q1(BN_new()), phi(BN_new());
-                                             BnPtr dp(BN_new()), dq(BN_new()), qinv(BN_new());
-                                             if (!n || !e || !d || !p1 || !q1 || !phi || !dp || !dq || !qinv) return nullptr;
+            BnPtr n(BN_new()), e(BN_new()), d(BN_new());
+            BnPtr p1(BN_new()), q1(BN_new()), phi(BN_new());
+            BnPtr dp(BN_new()), dq(BN_new()), qinv(BN_new());
+            if (!n || !e || !d || !p1 || !q1 || !phi || !dp || !dq || !qinv) return nullptr;
 
-                                             BN_set_word(e.get(), 65537);
-                                             BN_mul(n.get(), p.get(), q.get(), bnCtx.get());
-                                             BN_sub(p1.get(), p.get(), BN_value_one());
-                                             BN_sub(q1.get(), q.get(), BN_value_one());
-                                             BN_mul(phi.get(), p1.get(), q1.get(), bnCtx.get());
+            BN_set_word(e.get(), 65537);
+            BN_mul(n.get(), p.get(), q.get(), bnCtx.get());
+            BN_sub(p1.get(), p.get(), BN_value_one());
+            BN_sub(q1.get(), q.get(), BN_value_one());
+            BN_mul(phi.get(), p1.get(), q1.get(), bnCtx.get());
 
-                                             if (BN_mod_inverse(d.get(), e.get(), phi.get(), bnCtx.get()) == nullptr ||
-                                                 BN_mod(dp.get(), d.get(), p1.get(), bnCtx.get()) != 1 ||
-                                                 BN_mod(dq.get(), d.get(), q1.get(), bnCtx.get()) != 1 ||
-                                                 BN_mod_inverse(qinv.get(), q.get(), p.get(), bnCtx.get()) == nullptr) {
-                                                 printOpenSslErrors("RSA modular arithmetic");
-                                             return nullptr;
-                                                 }
+            if (BN_mod_inverse(d.get(), e.get(), phi.get(), bnCtx.get()) == nullptr ||
+                BN_mod(dp.get(), d.get(), p1.get(), bnCtx.get()) != 1 ||
+                BN_mod(dq.get(), d.get(), q1.get(), bnCtx.get()) != 1 ||
+                BN_mod_inverse(qinv.get(), q.get(), p.get(), bnCtx.get()) == nullptr) {
+                printOpenSslErrors("RSA modular arithmetic");
+                return nullptr;
+            }
 
-                                                 ParamBldPtr bld(OSSL_PARAM_BLD_new());
-                                                 if (!bld) return nullptr;
+            ParamBldPtr bld(OSSL_PARAM_BLD_new());
+            if (!bld) return nullptr;
 
-                                                 if (!OSSL_PARAM_BLD_push_BN(bld.get(), OSSL_PKEY_PARAM_RSA_N, n.get()) ||
-                                                     !OSSL_PARAM_BLD_push_BN(bld.get(), OSSL_PKEY_PARAM_RSA_E, e.get()) ||
-                                                     !OSSL_PARAM_BLD_push_BN(bld.get(), OSSL_PKEY_PARAM_RSA_D, d.get()) ||
-                                                     !OSSL_PARAM_BLD_push_BN(bld.get(), OSSL_PKEY_PARAM_RSA_FACTOR1, p.get()) ||
-                                                     !OSSL_PARAM_BLD_push_BN(bld.get(), OSSL_PKEY_PARAM_RSA_FACTOR2, q.get()) ||
-                                                     !OSSL_PARAM_BLD_push_BN(bld.get(), OSSL_PKEY_PARAM_RSA_EXPONENT1, dp.get()) ||
-                                                     !OSSL_PARAM_BLD_push_BN(bld.get(), OSSL_PKEY_PARAM_RSA_EXPONENT2, dq.get()) ||
-                                                     !OSSL_PARAM_BLD_push_BN(bld.get(), OSSL_PKEY_PARAM_RSA_COEFFICIENT1, qinv.get())) {
-                                                     printOpenSslErrors("OSSL_PARAM_BLD_push_BN");
-                                                 return nullptr;
-                                                     }
+            if (!OSSL_PARAM_BLD_push_BN(bld.get(), OSSL_PKEY_PARAM_RSA_N, n.get()) ||
+                !OSSL_PARAM_BLD_push_BN(bld.get(), OSSL_PKEY_PARAM_RSA_E, e.get()) ||
+                !OSSL_PARAM_BLD_push_BN(bld.get(), OSSL_PKEY_PARAM_RSA_D, d.get()) ||
+                !OSSL_PARAM_BLD_push_BN(bld.get(), OSSL_PKEY_PARAM_RSA_FACTOR1, p.get()) ||
+                !OSSL_PARAM_BLD_push_BN(bld.get(), OSSL_PKEY_PARAM_RSA_FACTOR2, q.get()) ||
+                !OSSL_PARAM_BLD_push_BN(bld.get(), OSSL_PKEY_PARAM_RSA_EXPONENT1, dp.get()) ||
+                !OSSL_PARAM_BLD_push_BN(bld.get(), OSSL_PKEY_PARAM_RSA_EXPONENT2, dq.get()) ||
+                !OSSL_PARAM_BLD_push_BN(bld.get(), OSSL_PKEY_PARAM_RSA_COEFFICIENT1, qinv.get())) {
+                printOpenSslErrors("OSSL_PARAM_BLD_push_BN");
+                return nullptr;
+            }
 
-                                                     ParamPtr params(OSSL_PARAM_BLD_to_param(bld.get()));
-                                                     if (!params) return nullptr;
+            ParamPtr params(OSSL_PARAM_BLD_to_param(bld.get()));
+            if (!params) return nullptr;
 
-                                                     EvpCtxPtr ctx(EVP_PKEY_CTX_new_from_name(nullptr, "RSA", nullptr));
-                                             if (!ctx || EVP_PKEY_fromdata_init(ctx.get()) <= 0) {
-                                                 printOpenSslErrors("EVP_PKEY_fromdata_init");
-                                                 return nullptr;
-                                             }
+            EvpCtxPtr ctx(EVP_PKEY_CTX_new_from_name(nullptr, "RSA", nullptr));
+            if (!ctx || EVP_PKEY_fromdata_init(ctx.get()) <= 0) {
+                printOpenSslErrors("EVP_PKEY_fromdata_init");
+                return nullptr;
+            }
 
-                                             EVP_PKEY* rawKey = nullptr;
-                                             if (EVP_PKEY_fromdata(ctx.get(), &rawKey, EVP_PKEY_KEYPAIR, params.get()) <= 0) {
-                                                 printOpenSslErrors("EVP_PKEY_fromdata");
-                                                 return nullptr;
-                                             }
+            EVP_PKEY* rawKey = nullptr;
+            if (EVP_PKEY_fromdata(ctx.get(), &rawKey, EVP_PKEY_KEYPAIR, params.get()) <= 0) {
+                printOpenSslErrors("EVP_PKEY_fromdata");
+                return nullptr;
+            }
 
-                                             return EvpPkeyPtr(rawKey);
-                                         }
+            return EvpPkeyPtr(rawKey);
+        }
 
-                                         X509Ptr createSelfSignedCert(
-                                             EVP_PKEY* pkey,
-                                             std::int64_t serialNumber,
-                                             const std::string& notBeforeUtc,
-                                             std::time_t notBeforeEpoch,
-                                             int validDays,
-                                             const std::string& countryCode,
-                                             const std::string& organization,
-                                             const std::string& commonName) const {
+        X509Ptr createSelfSignedCert(
+            EVP_PKEY* pkey,
+            std::int64_t serialNumber,
+            std::time_t notBeforeEpoch,
+            int validDays,
+            const std::string& countryCode,
+            const std::string& organization,
+            const std::string& commonName) const {
 
-                                                 X509Ptr cert(X509_new());
-                                                 if (!cert) {
-                                                     printOpenSslErrors("X509_new");
-                                                     return nullptr;
-                                                 }
+            X509Ptr cert(X509_new());
+            if (!cert) {
+                printOpenSslErrors("X509_new");
+                return nullptr;
+            }
 
-                                                 X509_set_version(cert.get(), 2);
-                                                 ASN1_INTEGER_set_int64(X509_get_serialNumber(cert.get()), serialNumber);
+            X509_set_version(cert.get(), 2);
+            ASN1_INTEGER_set_int64(X509_get_serialNumber(cert.get()), serialNumber);
 
-                                                 ASN1_TIME_set_string(X509_getm_notBefore(cert.get()), notBeforeUtc.c_str());
-                                                 ASN1_TIME_adj(X509_getm_notAfter(cert.get()), notBeforeEpoch, validDays, 0);
+            // 依 RFC 5280 自動選擇 UTCTime（2050 前）或 GeneralizedTime（2050 後）
+            ASN1_TIME_adj(X509_getm_notBefore(cert.get()), notBeforeEpoch, 0, 0);
+            ASN1_TIME_adj(X509_getm_notAfter(cert.get()), notBeforeEpoch, validDays, 0);
 
-                                                 X509_set_pubkey(cert.get(), pkey);
+            X509_set_pubkey(cert.get(), pkey);
 
-                                                 X509NamePtr name(X509_NAME_new());
-                                                 if (!name) {
-                                                     printOpenSslErrors("X509_NAME_new");
-                                                     return nullptr;
-                                                 }
+            X509NamePtr name(X509_NAME_new());
+            if (!name) {
+                printOpenSslErrors("X509_NAME_new");
+                return nullptr;
+            }
 
-                                                 X509_NAME_add_entry_by_txt(name.get(), "C", MBSTRING_ASC,
-                                                                            reinterpret_cast<const unsigned char*>(countryCode.c_str()), -1, -1, 0);
-                                                 if (!organization.empty()) {
-                                                     X509_NAME_add_entry_by_txt(name.get(), "O", MBSTRING_UTF8,
-                                                                                reinterpret_cast<const unsigned char*>(organization.c_str()), -1, -1, 0);
-                                                 }
-                                                 if (!commonName.empty()) {
-                                                     X509_NAME_add_entry_by_txt(name.get(), "CN", MBSTRING_UTF8,
-                                                                                reinterpret_cast<const unsigned char*>(commonName.c_str()), -1, -1, 0);
-                                                 }
+            X509_NAME_add_entry_by_txt(name.get(), "C", MBSTRING_ASC,
+                                       reinterpret_cast<const unsigned char*>(countryCode.c_str()), -1, -1, 0);
+            if (!organization.empty()) {
+                X509_NAME_add_entry_by_txt(name.get(), "O", MBSTRING_UTF8,
+                                           reinterpret_cast<const unsigned char*>(organization.c_str()), -1, -1, 0);
+            }
+            if (!commonName.empty()) {
+                X509_NAME_add_entry_by_txt(name.get(), "CN", MBSTRING_UTF8,
+                                           reinterpret_cast<const unsigned char*>(commonName.c_str()), -1, -1, 0);
+            }
 
-                                                 X509_set_subject_name(cert.get(), name.get());
-                                                 X509_set_issuer_name(cert.get(), name.get());
+            X509_set_subject_name(cert.get(), name.get());
+            X509_set_issuer_name(cert.get(), name.get());
 
-                                                 if (X509_sign(cert.get(), pkey, EVP_sha256()) <= 0) {
-                                                     printOpenSslErrors("X509_sign");
-                                                     return nullptr;
-                                                 }
+            if (X509_sign(cert.get(), pkey, EVP_sha256()) <= 0) {
+                printOpenSslErrors("X509_sign");
+                return nullptr;
+            }
 
-                                                 return cert;
-                                             }
+            return cert;
+        }
 
-                                             bool writePkcs12File(const std::string& keystorePath,
-                                                                  const std::string& password,
-                                                                  const std::string& alias,
-                                                                  EVP_PKEY* pkey,
-                                                                  X509* cert) const {
-                                                                      const std::filesystem::path fsPath(keystorePath);
-                                                                      if (fsPath.has_parent_path()) {
-                                                                          std::error_code ec;
-                                                                          std::filesystem::create_directories(fsPath.parent_path(), ec);
-                                                                      }
+        bool writePkcs12File(const std::string& keystorePath,
+                             const std::string& password,
+                             const std::string& alias,
+                             EVP_PKEY* pkey,
+                             X509* cert) const {
+            const std::filesystem::path fsPath(keystorePath);
+            if (fsPath.has_parent_path()) {
+                std::error_code ec;
+                std::filesystem::create_directories(fsPath.parent_path(), ec);
+            }
 
-                                                                      Pkcs12Ptr p12(PKCS12_create(password.c_str(),
-                                                                                                  alias.c_str(),
-                                                                                                  pkey,
-                                                                                                  cert,
-                                                                                                  nullptr,
-                                                                                                  NID_pbe_WithSHA1And3_Key_TripleDES_CBC,
-                                                                                                  NID_pbe_WithSHA1And40BitRC2_CBC,
-                                                                                                  2048,
-                                                                                                  1,
-                                                                                                  0));
-                                                                      if (!p12) {
-                                                                          printOpenSslErrors("PKCS12_create");
-                                                                          return false;
-                                                                      }
+            // 傳入 0, 0 使用 OpenSSL 3 預設現代演算法（AES-256-CBC / PBES2），避免 legacy RC2 報錯
+            Pkcs12Ptr p12(PKCS12_create(password.c_str(),
+                                        alias.c_str(),
+                                        pkey,
+                                        cert,
+                                        nullptr,
+                                        0,
+                                        0,
+                                        2048,
+                                        1,
+                                        0));
+            if (!p12) {
+                printOpenSslErrors("PKCS12_create");
+                return false;
+            }
 
-                                                                      FilePtr fp(std::fopen(keystorePath.c_str(), "wb"));
-                                                                      if (!fp) {
-                                                                          std::cerr << "[Error] Cannot open file for writing: " << keystorePath << "\n";
-                                                                          return false;
-                                                                      }
+            FilePtr fp(std::fopen(keystorePath.c_str(), "wb"));
+            if (!fp) {
+                std::cerr << "[Error] Cannot open file for writing: " << keystorePath << "\n";
+                return false;
+            }
 
-                                                                      if (i2d_PKCS12_fp(fp.get(), p12.get()) <= 0) {
-                                                                          printOpenSslErrors("i2d_PKCS12_fp");
-                                                                          return false;
-                                                                      }
+            if (i2d_PKCS12_fp(fp.get(), p12.get()) <= 0) {
+                printOpenSslErrors("i2d_PKCS12_fp");
+                return false;
+            }
 
-                                                                      return true;
-                                                                  }
+            return true;
+        }
     };
 
     // =========================================================================
@@ -544,67 +1095,67 @@ namespace {
                 keystorePath, password, customSeed, keyAlias, pbkdf2Iterations,
                 serialNumber, notBeforeUtc, notBeforeEpoch, validDays,
                 countryCode, organization, commonName, saltPrefix);
-            }
+        }
 
-            bool genReleaseKeystore(
-                const std::string& keystorePath,
-                const std::string& password,
-                const std::string& secretSeed,
-                const std::string& keyAlias,
-                int pbkdf2Iterations,
-                std::int64_t serialNumber,
-                const std::string& notBeforeUtc,
-                std::time_t notBeforeEpoch,
-                int validDays,
-                const std::string& countryCode,
-                const std::string& organization,
-                const std::string& commonName,
-                const std::string& saltPrefix) {
-                const MichelleShadow_InmonGenerator_MeanwhileGirigara generator;
-                return generator.generateKeystoreCore(
-                    keystorePath, password, secretSeed, keyAlias, pbkdf2Iterations,
-                    serialNumber, notBeforeUtc, notBeforeEpoch, validDays,
-                    countryCode, organization, commonName, saltPrefix);
-                }
+        bool genReleaseKeystore(
+            const std::string& keystorePath,
+            const std::string& password,
+            const std::string& secretSeed,
+            const std::string& keyAlias,
+            int pbkdf2Iterations,
+            std::int64_t serialNumber,
+            const std::string& notBeforeUtc,
+            std::time_t notBeforeEpoch,
+            int validDays,
+            const std::string& countryCode,
+            const std::string& organization,
+            const std::string& commonName,
+            const std::string& saltPrefix) {
+            const MichelleShadow_InmonGenerator_MeanwhileGirigara generator;
+            return generator.generateKeystoreCore(
+                keystorePath, password, secretSeed, keyAlias, pbkdf2Iterations,
+                serialNumber, notBeforeUtc, notBeforeEpoch, validDays,
+                countryCode, organization, commonName, saltPrefix);
+        }
 
-                bool signDebugKey(
-                    const std::string& keystorePath,
-                    const std::string& password,
-                    const std::string& keyAlias,
-                    const std::string& unsignedApkPath,
-                    const std::string& signedApkPath,
-                    const std::string& lineagePath,
-                    int rotationMinSdkVersion) {
-                    const MichelleShadow_InmonGenerator_MeanwhileGirigara generator;
-                    return generator.signApkCore(
-                        keystorePath, password, keyAlias, unsignedApkPath, signedApkPath,
-                        lineagePath, rotationMinSdkVersion);
-                    }
+        bool signDebugKey(
+            const std::string& keystorePath,
+            const std::string& password,
+            const std::string& keyAlias,
+            const std::string& unsignedApkPath,
+            const std::string& signedApkPath,
+            const std::string& lineagePath,
+            int rotationMinSdkVersion) {
+            const MichelleShadow_InmonGenerator_MeanwhileGirigara generator;
+            return generator.signApkCore(
+                keystorePath, password, keyAlias, unsignedApkPath, signedApkPath,
+                lineagePath, rotationMinSdkVersion);
+        }
 
-                    bool signReleaseKey(
-                        const std::string& keystorePath,
-                        const std::string& password,
-                        const std::string& keyAlias,
-                        const std::string& unsignedApkPath,
-                        const std::string& signedApkPath,
-                        const std::string& lineagePath,
-                        int rotationMinSdkVersion) {
-                        const MichelleShadow_InmonGenerator_MeanwhileGirigara generator;
-                        return generator.signApkCore(
-                            keystorePath, password, keyAlias, unsignedApkPath, signedApkPath,
-                            lineagePath, rotationMinSdkVersion);
-                        }
+        bool signReleaseKey(
+            const std::string& keystorePath,
+            const std::string& password,
+            const std::string& keyAlias,
+            const std::string& unsignedApkPath,
+            const std::string& signedApkPath,
+            const std::string& lineagePath,
+            int rotationMinSdkVersion) {
+            const MichelleShadow_InmonGenerator_MeanwhileGirigara generator;
+            return generator.signApkCore(
+                keystorePath, password, keyAlias, unsignedApkPath, signedApkPath,
+                lineagePath, rotationMinSdkVersion);
+        }
 
-                        bool lineageRouterGirigara(
-                            const std::string& outputLineagePath,
-                            const std::vector<std::string>& keystorePaths,
-                            const std::vector<std::string>& passwords,
-                            const std::vector<std::string>& keyAliases,
-                            const std::vector<std::uint32_t>& capabilitiesFlags) {
-                            const MichelleShadow_InmonGenerator_MeanwhileGirigara generator;
-                            return generator.buildLineageCore(
-                                outputLineagePath, keystorePaths, passwords, keyAliases, capabilitiesFlags);
-                            }
+        bool lineageRouterGirigara(
+            const std::string& outputLineagePath,
+            const std::vector<std::string>& keystorePaths,
+            const std::vector<std::string>& passwords,
+            const std::vector<std::string>& keyAliases,
+            const std::vector<std::uint32_t>& capabilitiesFlags) {
+            const MichelleShadow_InmonGenerator_MeanwhileGirigara generator;
+            return generator.buildLineageCore(
+                outputLineagePath, keystorePaths, passwords, keyAliases, capabilitiesFlags);
+        }
 
     } // extern "C++"
 
@@ -612,13 +1163,9 @@ namespace {
 
 // =============================================================================
 // GCC / Clang 符號別名綁定區：將公開匯出的五個中文函數名稱直接別名到內部本名函數
-// 注意：GCC alias 屬性需指定目標函數的實際符號（此處使用組譯標籤或 Mangled Name）
-// 為確保在 Linux ELF 與 Windows MinGW PE-COFF 皆 100% 精準解析，
-// 透過 __asm__ 標籤強制統一內部符號名稱，再由 __attribute__((alias)) 綁定並匯出。
 // =============================================================================
 extern "C++" {
 
-    // 透過宣告內部 asm 標籤使 alias 跨平台（Linux/MinGW）完全一致
     bool _girigara_internal_gen_debug(
         const std::string&, const std::string&, const std::string&, const std::string&,
         int, std::int64_t, const std::string&, std::time_t, int,
@@ -636,149 +1183,143 @@ extern "C++" {
             keystorePath, password, customSeed, keyAlias, pbkdf2Iterations,
             serialNumber, notBeforeUtc, notBeforeEpoch, validDays,
             countryCode, organization, commonName, saltPrefix);
-        }
+    }
 
-        bool _girigara_internal_gen_release(
-            const std::string&, const std::string&, const std::string&, const std::string&,
-            int, std::int64_t, const std::string&, std::time_t, int,
-            const std::string&, const std::string&, const std::string&, const std::string&)
-        __asm__("_girigara_sym_genReleaseKeystore");
+    bool _girigara_internal_gen_release(
+        const std::string&, const std::string&, const std::string&, const std::string&,
+        int, std::int64_t, const std::string&, std::time_t, int,
+        const std::string&, const std::string&, const std::string&, const std::string&)
+    __asm__("_girigara_sym_genReleaseKeystore");
 
-        bool _girigara_internal_gen_release(
-            const std::string& keystorePath, const std::string& password,
-            const std::string& secretSeed, const std::string& keyAlias,
-            int pbkdf2Iterations, std::int64_t serialNumber,
-            const std::string& notBeforeUtc, std::time_t notBeforeEpoch, int validDays,
-            const std::string& countryCode, const std::string& organization,
-            const std::string& commonName, const std::string& saltPrefix) {
-            return genReleaseKeystore(
-                keystorePath, password, secretSeed, keyAlias, pbkdf2Iterations,
-                serialNumber, notBeforeUtc, notBeforeEpoch, validDays,
-                countryCode, organization, commonName, saltPrefix);
-            }
+    bool _girigara_internal_gen_release(
+        const std::string& keystorePath, const std::string& password,
+        const std::string& secretSeed, const std::string& keyAlias,
+        int pbkdf2Iterations, std::int64_t serialNumber,
+        const std::string& notBeforeUtc, std::time_t notBeforeEpoch, int validDays,
+        const std::string& countryCode, const std::string& organization,
+        const std::string& commonName, const std::string& saltPrefix) {
+        return genReleaseKeystore(
+            keystorePath, password, secretSeed, keyAlias, pbkdf2Iterations,
+            serialNumber, notBeforeUtc, notBeforeEpoch, validDays,
+            countryCode, organization, commonName, saltPrefix);
+    }
 
-            bool _girigara_internal_sign_debug(
-                const std::string&, const std::string&, const std::string&,
-                const std::string&, const std::string&, const std::string&, int)
-            __asm__("_girigara_sym_signDebugKey");
+    bool _girigara_internal_sign_debug(
+        const std::string&, const std::string&, const std::string&,
+        const std::string&, const std::string&, const std::string&, int)
+    __asm__("_girigara_sym_signDebugKey");
 
-            bool _girigara_internal_sign_debug(
-                const std::string& keystorePath, const std::string& password,
-                const std::string& keyAlias, const std::string& unsignedApkPath,
-                const std::string& signedApkPath, const std::string& lineagePath,
-                int rotationMinSdkVersion) {
-                return signDebugKey(
-                    keystorePath, password, keyAlias, unsignedApkPath, signedApkPath,
-                    lineagePath, rotationMinSdkVersion);
-                }
+    bool _girigara_internal_sign_debug(
+        const std::string& keystorePath, const std::string& password,
+        const std::string& keyAlias, const std::string& unsignedApkPath,
+        const std::string& signedApkPath, const std::string& lineagePath,
+        int rotationMinSdkVersion) {
+        return signDebugKey(
+            keystorePath, password, keyAlias, unsignedApkPath, signedApkPath,
+            lineagePath, rotationMinSdkVersion);
+    }
 
-                bool _girigara_internal_sign_release(
-                    const std::string&, const std::string&, const std::string&,
-                    const std::string&, const std::string&, const std::string&, int)
-                __asm__("_girigara_sym_signReleaseKey");
+    bool _girigara_internal_sign_release(
+        const std::string&, const std::string&, const std::string&,
+        const std::string&, const std::string&, const std::string&, int)
+    __asm__("_girigara_sym_signReleaseKey");
 
-                bool _girigara_internal_sign_release(
-                    const std::string& keystorePath, const std::string& password,
-                    const std::string& keyAlias, const std::string& unsignedApkPath,
-                    const std::string& signedApkPath, const std::string& lineagePath,
-                    int rotationMinSdkVersion) {
-                    return signReleaseKey(
-                        keystorePath, password, keyAlias, unsignedApkPath, signedApkPath,
-                        lineagePath, rotationMinSdkVersion);
-                    }
+    bool _girigara_internal_sign_release(
+        const std::string& keystorePath, const std::string& password,
+        const std::string& keyAlias, const std::string& unsignedApkPath,
+        const std::string& signedApkPath, const std::string& lineagePath,
+        int rotationMinSdkVersion) {
+        return signReleaseKey(
+            keystorePath, password, keyAlias, unsignedApkPath, signedApkPath,
+            lineagePath, rotationMinSdkVersion);
+    }
 
-                    bool _girigara_internal_lineage_router(
-                        const std::string&, const std::vector<std::string>&,
-                        const std::vector<std::string>&, const std::vector<std::string>&,
-                        const std::vector<std::uint32_t>&)
-                    __asm__("_girigara_sym_lineageRouterGirigara");
+    bool _girigara_internal_lineage_router(
+        const std::string&, const std::vector<std::string>&,
+        const std::vector<std::string>&, const std::vector<std::string>&,
+        const std::vector<std::uint32_t>&)
+    __asm__("_girigara_sym_lineageRouterGirigara");
 
-                    bool _girigara_internal_lineage_router(
-                        const std::string& outputLineagePath,
-                        const std::vector<std::string>& keystorePaths,
-                        const std::vector<std::string>& passwords,
-                        const std::vector<std::string>& keyAliases,
-                        const std::vector<std::uint32_t>& capabilitiesFlags) {
-                        return lineageRouterGirigara(
-                            outputLineagePath, keystorePaths, passwords, keyAliases, capabilitiesFlags);
-                        }
+    bool _girigara_internal_lineage_router(
+        const std::string& outputLineagePath,
+        const std::vector<std::string>& keystorePaths,
+        const std::vector<std::string>& passwords,
+        const std::vector<std::string>& keyAliases,
+        const std::vector<std::uint32_t>& capabilitiesFlags) {
+        return lineageRouterGirigara(
+            outputLineagePath, keystorePaths, passwords, keyAliases, capabilitiesFlags);
+    }
 
-                        // 正式生成 GCC 別名並匯出動態庫符號
-                        GIRIGARA_EXPORT bool 葞血邇星期天造形師(
-                            const std::string&, const std::string&, const std::string&, const std::string&,
-                            int, std::int64_t, const std::string&, std::time_t, int,
-                            const std::string&, const std::string&, const std::string&, const std::string&)
-                        __attribute__((alias("_girigara_sym_genDebuggingKeystore")));
+    GIRIGARA_EXPORT bool 葞血邇星期天造形師(
+        const std::string&, const std::string&, const std::string&, const std::string&,
+        int, std::int64_t, const std::string&, std::time_t, int,
+        const std::string&, const std::string&, const std::string&, const std::string&)
+    __attribute__((alias("_girigara_sym_genDebuggingKeystore")));
 
-                        GIRIGARA_EXPORT bool 葞血邇星期二造形師(
-                            const std::string&, const std::string&, const std::string&, const std::string&,
-                            int, std::int64_t, const std::string&, std::time_t, int,
-                            const std::string&, const std::string&, const std::string&, const std::string&)
-                        __attribute__((alias("_girigara_sym_genReleaseKeystore")));
+    GIRIGARA_EXPORT bool 葞血邇星期二造形師(
+        const std::string&, const std::string&, const std::string&, const std::string&,
+        int, std::int64_t, const std::string&, std::time_t, int,
+        const std::string&, const std::string&, const std::string&, const std::string&)
+    __attribute__((alias("_girigara_sym_genReleaseKeystore")));
 
-                        GIRIGARA_EXPORT bool 葞血邇星期天賦形師(
-                            const std::string&, const std::string&, const std::string&,
-                            const std::string&, const std::string&, const std::string&, int)
-                        __attribute__((alias("_girigara_sym_signDebugKey")));
+    GIRIGARA_EXPORT bool 葞血邇星期天賦形師(
+        const std::string&, const std::string&, const std::string&,
+        const std::string&, const std::string&, const std::string&, int)
+    __attribute__((alias("_girigara_sym_signDebugKey")));
 
-                        GIRIGARA_EXPORT bool 葞血邇星期二賦形師(
-                            const std::string&, const std::string&, const std::string&,
-                            const std::string&, const std::string&, const std::string&, int)
-                        __attribute__((alias("_girigara_sym_signReleaseKey")));
+    GIRIGARA_EXPORT bool 葞血邇星期二賦形師(
+        const std::string&, const std::string&, const std::string&,
+        const std::string&, const std::string&, const std::string&, int)
+    __attribute__((alias("_girigara_sym_signReleaseKey")));
 
-                        GIRIGARA_EXPORT bool 天堂路由器(
-                            const std::string&, const std::vector<std::string>&,
-                            const std::vector<std::string>&, const std::vector<std::string>&,
-                            const std::vector<std::uint32_t>&)
-                        __attribute__((alias("_girigara_sym_lineageRouterGirigara")));
+    GIRIGARA_EXPORT bool 天堂路由器(
+        const std::string&, const std::vector<std::string>&,
+        const std::vector<std::string>&, const std::vector<std::string>&,
+        const std::vector<std::uint32_t>&)
+    __attribute__((alias("_girigara_sym_lineageRouterGirigara")));
 
 } // extern "C++"
 
 // =============================================================================
 // 獨立執行檔進入點 (僅在未定義 GIRIGARA_BUILD_SHARED 時編譯)
-// 所有可控參數集中於此處的指定初始化列表 (Designated Initializers) 並附完整說明
 // =============================================================================
 #ifndef GIRIGARA_BUILD_SHARED
 
 int main(int argc, char* argv[]) {
-    // 僅限 main() 內部使用的參數配置模板（不對外暴露於 .hpp）
     struct KeygenPreset {
-        std::string keystorePath;      // [必填] 輸出的 PKCS#12 (.p12) 金鑰庫路徑（如 "./keys/dev.p12"）
-        std::string password;          // [必填] 金鑰庫保護密碼（Java Keytool 規定至少 6 個字元，建議 16~64 字元）
-        std::string seed;              // [必填] 確定性私鑰衍生種子（不可為空；相同種子+參數永遠產出同一把 RSA-2048）
-        std::string keyAlias;          // [必填] 金鑰庫別名（預設可設 "devkey" 或 "releasekey"，簽章時須與此一致）
-        int pbkdf2Iterations;          // [必填] PBKDF2-HMAC-SHA512 迭代次數（Debug 建議 10000 追求速度；Release 建議 600000 抗暴力破解）
-        std::int64_t serialNumber;     // [必填] X.509 憑證序號（確定性自簽憑證設為 1 即可，正整數）
-        std::string notBeforeUtc;      // [必填] 憑證生效起始時間（固定 15 碼 UTC 格式 YYYYMMDDHHMMSSZ，例如 "20260101000000Z"）
-        std::time_t notBeforeEpoch;    // [必填] 對應 notBeforeUtc 的 Unix Timestamp（2026-01-01 00:00:00 UTC = 1767225600）
-        int validDays;                 // [必填] 憑證有效天數（10000 天 ≈ 27.38 年，到期日 2053-05-19，符合 Google Play 2033 年後規範）
-        std::string countryCode;       // [必填] 國家代碼 C（嚴格限制 2 碼 ISO 3166-1 alpha-2 大寫英文字母，如 "TW"、"JP"）
-        std::string organization;      // [選填] 組織名稱 O（支援 UTF-8 繁體中文與 Emoji，RFC 5280 上限 64 字元，建議 20 中文字內）
-        std::string commonName;        // [必填] 擁有者名稱 CN（支援 UTF-8 繁體中文與 Emoji，RFC 5280 上限 64 字元，建議 20 中文字內）
-        std::string saltPrefix;        // [必填] Salt 前綴上下文（會與 keyAlias、commonName 組合，用於隔離不同專案或環境的金鑰空間）
+        std::string keystorePath;
+        std::string password;
+        std::string seed;
+        std::string keyAlias;
+        int pbkdf2Iterations;
+        std::int64_t serialNumber;
+        std::string notBeforeUtc;
+        std::time_t notBeforeEpoch;
+        int validDays;
+        std::string countryCode;
+        std::string organization;
+        std::string commonName;
+        std::string saltPrefix;
     };
 
     struct SignPreset {
-        std::string keystorePath;      // [必填] 用於簽章的 PKCS#12 (.p12) 檔案路徑
-        std::string password;          // [必填] 金鑰庫保護密碼
-        std::string keyAlias;          // [必填] 欲使用的金鑰別名（須與生成時一致）
-        std::string unsignedApkPath;   // [必填] 未簽章（或僅 zipalign 過）的輸入 APK 路徑
-        std::string signedApkPath;     // [必填] 簽章完成後的輸出 APK 路徑
-        std::string lineagePath;       // [選填] v3 金鑰輪替血統證書路徑（若未進行金鑰輪替，設為空字串 "" 即可）
-        int rotationMinSdkVersion;     // [選填] v3.1 指定新金鑰生效的最低 Android API 等級（例如 33 代表 Android 13；設為 0 則由 apksigner 預設）
+        std::string keystorePath;
+        std::string password;
+        std::string keyAlias;
+        std::string unsignedApkPath;
+        std::string signedApkPath;
+        std::string lineagePath;
+        int rotationMinSdkVersion;
     };
 
     struct LineagePreset {
-        std::string outputLineagePath;              // [必填] 輸出的二進位血統證書路徑（如 "./keys/lineage.bin"）
-        std::vector<std::string> keystorePaths;     // [必填] 依時間順序排列的金鑰庫路徑陣列：[0]=創始舊金鑰, [1]=第一代新金鑰, [2]=第二代新金鑰...
-        std::vector<std::string> passwords;         // [必填] 對應每把金鑰庫的密碼陣列（長度須與 keystorePaths 完全一致）
-        std::vector<std::string> keyAliases;        // [必填] 對應每把金鑰庫的別名陣列（長度須與 keystorePaths 完全一致）
-        std::vector<std::uint32_t> capabilities;    // [必填] 舊金鑰授予新金鑰的權限位元遮罩陣列（0x1F = 31 代表全權限繼承：INSTALLED_DATA | SHARED_USER_ID | PERMISSION | ROLLBACK | AUTH）
+        std::string outputLineagePath;
+        std::vector<std::string> keystorePaths;
+        std::vector<std::string> passwords;
+        std::vector<std::string> keyAliases;
+        std::vector<std::uint32_t> capabilities;
     };
 
-    // -------------------------------------------------------------------------
-    // 1. 星期天造形師 (Debug Keystore) 預設參數列表
-    // -------------------------------------------------------------------------
     KeygenPreset sundayCreatorConfig = {
         .keystorePath     = "./build/debug_sunday.p12",
         .password         = "123456",
@@ -795,13 +1336,10 @@ int main(int argc, char* argv[]) {
         .saltPrefix       = "Girigara-Sunday-Dev::v1"
     };
 
-    // -------------------------------------------------------------------------
-    // 2. 星期二造形師 (Release Keystore) 預設參數列表
-    // -------------------------------------------------------------------------
     KeygenPreset tuesdayCreatorConfig = {
         .keystorePath     = "./build/release_tuesday.p12",
         .password         = "ChangeThisStrongPassword!",
-        .seed             = "", // 執行 gen-release 時由命令列第 4 參數注入機密種子
+        .seed             = "",
         .keyAlias         = "releasekey",
         .pbkdf2Iterations = 600000,
         .serialNumber     = 1,
@@ -814,17 +1352,14 @@ int main(int argc, char* argv[]) {
         .saltPrefix       = "Girigara-Tuesday-Release::v1"
     };
 
-    // -------------------------------------------------------------------------
-    // 3. 星期天 / 星期二 賦形師 (APK 簽章) 預設參數列表
-    // -------------------------------------------------------------------------
     SignPreset sundayShaperConfig = {
         .keystorePath          = sundayCreatorConfig.keystorePath,
         .password              = sundayCreatorConfig.password,
         .keyAlias              = sundayCreatorConfig.keyAlias,
         .unsignedApkPath       = "./app-unsigned.apk",
         .signedApkPath         = "./app-debug-signed.apk",
-        .lineagePath           = "", // 填入 "./keys/lineage.bin" 即可啟用 v3/v3.1 金鑰輪替簽章
-        .rotationMinSdkVersion = 0   // 設為 33 可讓 Android 13+ 用新金鑰、舊系統維持舊金鑰
+        .lineagePath           = "",
+        .rotationMinSdkVersion = 33
     };
 
     SignPreset tuesdayShaperConfig = {
@@ -834,34 +1369,37 @@ int main(int argc, char* argv[]) {
         .unsignedApkPath       = "./app-unsigned.apk",
         .signedApkPath         = "./app-release-signed.apk",
         .lineagePath           = "",
-        .rotationMinSdkVersion = 0
+        .rotationMinSdkVersion = 33
     };
 
-    // -------------------------------------------------------------------------
-    // 4. 天堂路由器 (v3 SigningCertificateLineage 血統證書) 預設參數列表
-    // -------------------------------------------------------------------------
     LineagePreset heavenRouterConfig = {
         .outputLineagePath = "./build/lineage.bin",
         .keystorePaths     = { "./build/old_v1.p12", "./build/new_v2.p12" },
         .passwords         = { "123456", "123456" },
         .keyAliases        = { "releasekey", "releasekey" },
-        .capabilities      = { 0x1FU, 0x1FU } // 0x1F = 完整繼承所有舊簽章權限與資料
+        .capabilities      = { 0x1FU, 0x1FU }
     };
 
-    // -------------------------------------------------------------------------
-    // 5. 命令列分派與呼叫五個中文別名函數
-    // -------------------------------------------------------------------------
     if (argc < 2) {
         std::cout << "Usage:\n"
-        << "  " << argv[0] << " gen-debug <keystore.p12> <password> [customSeed] [CN]\n"
-        << "  " << argv[0] << " gen-release <keystore.p12> <password> <secretSeed> [CN]\n"
-        << "  " << argv[0] << " sign-debug <keystore.p12> <password> <unsigned.apk> <signed.apk> [lineage.bin]\n"
-        << "  " << argv[0] << " sign-release <keystore.p12> <password> <unsigned.apk> <signed.apk> [lineage.bin]\n"
-        << "  " << argv[0] << " lineage <out_lineage.bin> <old.p12> <old_pass> <old_alias> <new.p12> <new_pass> <new_alias>\n";
+                  << "  " << argv[0] << " gen-debug <keystore.p12> <password> [customSeed] [CN]\n"
+                  << "  " << argv[0] << " gen-release <keystore.p12> <password> <secretSeed> [CN]\n"
+                  << "  " << argv[0] << " pack <base.apk> <stage_dir> <aligned_out.apk>\n"
+                  << "  " << argv[0] << " sign-debug <keystore.p12> <password> <unsigned.apk> <signed.apk> [lineage.bin]\n"
+                  << "  " << argv[0] << " sign-release <keystore.p12> <password> <unsigned.apk> <signed.apk> [lineage.bin]\n"
+                  << "  " << argv[0] << " lineage <out_lineage.bin> <old.p12> <old_pass> <old_alias> <new.p12> <new_pass> <new_alias>\n";
         return 1;
     }
 
     const std::string mode = argv[1];
+
+    if (mode == "pack" && argc >= 5) {
+        std::vector<std::uint8_t> alignedBytes;
+        if (!packAndAlignApkBytes(argv[2], argv[3], alignedBytes)) {
+            return 1;
+        }
+        return writeWholeFile(argv[4], alignedBytes) ? 0 : 1;
+    }
 
     if (mode == "gen-debug" && argc >= 4) {
         sundayCreatorConfig.keystorePath = argv[2];

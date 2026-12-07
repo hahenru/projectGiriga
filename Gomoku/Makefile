@@ -67,7 +67,12 @@ ANDROID_OUT_DIR      = build/android/$(ANDROID_ABI)
 ANDROID_OBJ_DIR      = $(ANDROID_OUT_DIR)/obj
 ANDROID_LIB_TARGET   = $(ANDROID_OUT_DIR)/libgame1.so
 ANDROID_APK_STAGE    = build/android/apk_stage
-ANDROID_KEYSTORE     = build/android/debug.keystore
+ANDROID_JAVA_CLASSES = build/android/java_classes
+ANDROID_ASSETS_STAGE = build/android/assets_stage
+ANDROID_KEYSTORE     = build/android/debug.p12
+ANDROID_KEY_PASS    ?= android
+ANDROID_KEY_SEED    ?= GomokuDebugSeed_2026
+ANDROID_LINEAGE     ?=
 ANDROID_APK_UNSIGNED = build/android/com.hahenru.gomoku-unsigned.apk
 ANDROID_APK_ALIGNED  = build/android/com.hahenru.gomoku-aligned.apk
 ANDROID_APK_SIGNED   = build/android/com.hahenru.gomoku-debug.apk
@@ -75,9 +80,21 @@ ENGINE_ANDROID_DIR  ?= $(ENGINE_ROOT)/build/AndroidSo/$(ANDROID_ABI)
 ifeq ($(OS),Windows_NT)
     ANDROID_CXX      = "$(subst /,\,$(ANDROID_NDK_HOME)/toolchains/llvm/prebuilt/$(ANDROID_HOST_TAG)/bin/aarch64-linux-android$(ANDROID_API_MIN)-clang++$(ANDROID_CXX_EXT))"
     ANDROID_CC       = "$(subst /,\,$(ANDROID_NDK_HOME)/toolchains/llvm/prebuilt/$(ANDROID_HOST_TAG)/bin/aarch64-linux-android$(ANDROID_API_MIN)-clang$(ANDROID_CXX_EXT))"
+    ANDROID_D8       = "$(subst /,\,$(ANDROID_BUILD_TOOLS)/d8.bat)"
+    ANDROID_AAPT2    = "$(subst /,\,$(ANDROID_BUILD_TOOLS)/aapt2.exe)"
+    ANDROID_MKDIR    = @if not exist "$(subst /,\,$(1))" mkdir "$(subst /,\,$(1))"
+    MICHELLE_BIN     = $(ENGINE_ROOT)/build/tool-chine/Girigara-Inmon-Shadow-Michelle/win64/Girigara-Inmon-Shadow-Michelle.exe
+    MICHELLE_CMD     = "$(subst /,\,$(MICHELLE_BIN))"
+    MICHELLE_TARGET  = win64
 else
     ANDROID_CXX      = $(ANDROID_NDK_HOME)/toolchains/llvm/prebuilt/$(ANDROID_HOST_TAG)/bin/aarch64-linux-android$(ANDROID_API_MIN)-clang++
     ANDROID_CC       = $(ANDROID_NDK_HOME)/toolchains/llvm/prebuilt/$(ANDROID_HOST_TAG)/bin/aarch64-linux-android$(ANDROID_API_MIN)-clang
+    ANDROID_D8       = $(ANDROID_BUILD_TOOLS)/d8
+    ANDROID_AAPT2    = $(ANDROID_BUILD_TOOLS)/aapt2
+    ANDROID_MKDIR    = @mkdir -p $(1)
+    MICHELLE_BIN     = $(ENGINE_ROOT)/build/tool-chine/Girigara-Inmon-Shadow-Michelle/linux/Girigara-Inmon-Shadow-Michelle
+    MICHELLE_CMD     = $(MICHELLE_BIN)
+    MICHELLE_TARGET  = linux
 endif
 ANDROID_GLUE_DIR     = $(ANDROID_NDK_HOME)/sources/android/native_app_glue
 ANDROID_GLUE_OBJ     = $(ANDROID_OBJ_DIR)/android_native_app_glue.o
@@ -171,59 +188,76 @@ sync_engine_android:
 	$(MAKE) -C $(ENGINE_ROOT) android-lib-fanchfe
 
 check_android_env:
+ifeq ($(OS),Windows_NT)
+	@if not exist $(ANDROID_CXX) ( echo [ERROR] 請先設定 ANDROID_NDK_HOME（需支援 Android 13 / API $(ANDROID_API_MIN) 以上之 NDK 工具鏈） & exit /b 1 )
+else
 	@if [ -z "$(ANDROID_NDK_HOME)" ] || [ ! -x "$(ANDROID_CXX)" ]; then \
 		echo "[ERROR] 請先設定 ANDROID_NDK_HOME（需支援 Android 13 / API $(ANDROID_API_MIN) 以上之 NDK 工具鏈）"; \
 		exit 1; \
 	fi
+endif
+
+$(MICHELLE_BIN):
+	$(MAKE) -C $(ENGINE_ROOT)/tool-chine/Girigara-Inmon-Shadow-Michelle BUILD_DIR="$(abspath $(ENGINE_ROOT))/build/tool-chine/Girigara-Inmon-Shadow-Michelle" $(MICHELLE_TARGET)
 
 $(ANDROID_LIB_TARGET): sync_engine_android $(ANDROID_LIB_OBJS)
-	@mkdir -p $(dir $@)
+	$(call ANDROID_MKDIR,$(dir $@))
 	$(ANDROID_CXX) $(ANDROID_LIB_OBJS) -o $@ $(ANDROID_LDFLAGS)
 
 $(ANDROID_GLUE_OBJ): $(ANDROID_GLUE_DIR)/android_native_app_glue.c
-	@mkdir -p $(dir $@)
-	$(ANDROID_CC) -O2 -fPIC -I$(ANDROID_GLUE_DIR) -c $< -o $@
+	$(call ANDROID_MKDIR,$(dir $@))
+	$(ANDROID_CC) -O2 -fPIC -I"$(ANDROID_GLUE_DIR)" -c $< -o $@
 
 $(ANDROID_OBJ_DIR)/%.o: src/%.cpp
-	@mkdir -p $(dir $@)
+	$(call ANDROID_MKDIR,$(dir $@))
 	$(ANDROID_CXX) $(ANDROID_CXXFLAGS) -c $< -o $@
 
-# 使用 Android Debug 測試金鑰打包並簽署 APK（允許備份、允許偵錯、內附 libc++_shared.so）
-$(ANDROID_KEYSTORE):
-	@mkdir -p $(dir $@)
-	keytool -genkeypair -v -keystore $@ -storepass android -alias androiddebugkey \
-		-keypass android -keyalg RSA -keysize 2048 -validity 10000 \
-		-dname "CN=Android Debug,O=Android,C=US"
+# 使用 Michelle 產生確定性 Debug 金鑰並進行 16KiB 對齊與 APK Signature Scheme v3 簽章
+$(ANDROID_KEYSTORE): $(MICHELLE_BIN)
+	$(call ANDROID_MKDIR,$(dir $@))
+	$(MICHELLE_CMD) gen-debug $@ $(ANDROID_KEY_PASS) $(ANDROID_KEY_SEED) "Gomoku Debug"
 
-android-apk: android $(ANDROID_KEYSTORE)
-	@rm -rf $(ANDROID_APK_STAGE) $(ANDROID_APK_UNSIGNED) $(ANDROID_APK_ALIGNED) $(ANDROID_APK_SIGNED)
+android-apk: android $(MICHELLE_BIN) $(ANDROID_KEYSTORE)
+ifeq ($(OS),Windows_NT)
+	@if exist "$(subst /,\,$(ANDROID_APK_STAGE))" rmdir /S /Q "$(subst /,\,$(ANDROID_APK_STAGE))"
+	@if exist "$(subst /,\,$(ANDROID_JAVA_CLASSES))" rmdir /S /Q "$(subst /,\,$(ANDROID_JAVA_CLASSES))"
+	@if exist "$(subst /,\,$(ANDROID_ASSETS_STAGE))" rmdir /S /Q "$(subst /,\,$(ANDROID_ASSETS_STAGE))"
+	@if exist "$(subst /,\,$(ANDROID_APK_UNSIGNED))" del /Q "$(subst /,\,$(ANDROID_APK_UNSIGNED))"
+	@if exist "$(subst /,\,$(ANDROID_APK_ALIGNED))" del /Q "$(subst /,\,$(ANDROID_APK_ALIGNED))"
+	@if exist "$(subst /,\,$(ANDROID_APK_SIGNED))" del /Q "$(subst /,\,$(ANDROID_APK_SIGNED))"
+	@mkdir "$(subst /,\,$(ANDROID_APK_STAGE)/lib/$(ANDROID_ABI))"
+	@mkdir "$(subst /,\,$(ANDROID_ASSETS_STAGE)/shaders)"
+	@mkdir "$(subst /,\,$(ANDROID_JAVA_CLASSES))"
+	@copy /Y "$(subst /,\,$(ANDROID_LIB_TARGET))" "$(subst /,\,$(ANDROID_APK_STAGE)/lib/$(ANDROID_ABI))\" >nul
+	@copy /Y "$(subst /,\,$(ENGINE_ANDROID_DIR)/libfanchfe.so)" "$(subst /,\,$(ANDROID_APK_STAGE)/lib/$(ANDROID_ABI))\" >nul
+	@copy /Y "$(subst /,\,$(ANDROID_LIBCPP_SO))" "$(subst /,\,$(ANDROID_APK_STAGE)/lib/$(ANDROID_ABI))\" >nul
+	@copy /Y "$(subst /,\,$(ENGINE_ROOT)/assets/shaders)\*.spv" "$(subst /,\,$(ANDROID_ASSETS_STAGE)/shaders)\" >nul
+	@if exist "$(subst /,\,$(GAME_ASSETS_DIR))" xcopy /E /I /Q /Y "$(subst /,\,$(GAME_ASSETS_DIR))" "$(subst /,\,$(ANDROID_ASSETS_STAGE))" >nul
+else
+	@rm -rf $(ANDROID_APK_STAGE) $(ANDROID_JAVA_CLASSES) $(ANDROID_ASSETS_STAGE) $(ANDROID_APK_UNSIGNED) $(ANDROID_APK_ALIGNED) $(ANDROID_APK_SIGNED)
 	@mkdir -p $(ANDROID_APK_STAGE)/lib/$(ANDROID_ABI) \
-	          $(ANDROID_APK_STAGE)/assets/shaders \
-	          $(ANDROID_APK_STAGE)/java_classes
+	          $(ANDROID_ASSETS_STAGE)/shaders \
+	          $(ANDROID_JAVA_CLASSES)
 	@cp -f $(ANDROID_LIB_TARGET) $(ANDROID_APK_STAGE)/lib/$(ANDROID_ABI)/
 	@cp -f $(ENGINE_ANDROID_DIR)/libfanchfe.so $(ANDROID_APK_STAGE)/lib/$(ANDROID_ABI)/
 	@cp -f $(ANDROID_LIBCPP_SO) $(ANDROID_APK_STAGE)/lib/$(ANDROID_ABI)/
-	@cp -f $(ENGINE_ROOT)/assets/shaders/*.spv $(ANDROID_APK_STAGE)/assets/shaders/
-	@if [ -d "$(GAME_ASSETS_DIR)" ]; then cp -r -f $(GAME_ASSETS_DIR)/. $(ANDROID_APK_STAGE)/assets/; fi
-	javac --release 11 -cp $(ANDROID_PLATFORM) -d $(ANDROID_APK_STAGE)/java_classes \
+	@cp -f $(ENGINE_ROOT)/assets/shaders/*.spv $(ANDROID_ASSETS_STAGE)/shaders/
+	@if [ -d "$(GAME_ASSETS_DIR)" ]; then cp -r -f $(GAME_ASSETS_DIR)/. $(ANDROID_ASSETS_STAGE)/; fi
+endif
+	javac --release 11 -cp "$(ANDROID_PLATFORM)" -d $(ANDROID_JAVA_CLASSES) \
 		android/java/com/hahenru/gomoku/GomokuActivity.java
-	$(ANDROID_BUILD_TOOLS)/d8 --min-api $(ANDROID_API_MIN) --lib $(ANDROID_PLATFORM) \
+	$(ANDROID_D8) --min-api $(ANDROID_API_MIN) --lib "$(ANDROID_PLATFORM)" \
 		--output $(ANDROID_APK_STAGE) \
-		$(ANDROID_APK_STAGE)/java_classes/com/hahenru/gomoku/*.class
-	$(ANDROID_BUILD_TOOLS)/aapt2 link \
+		$(ANDROID_JAVA_CLASSES)/com/hahenru/gomoku/*.class
+	$(ANDROID_AAPT2) link \
 		-o $(ANDROID_APK_UNSIGNED) \
-		-I $(ANDROID_PLATFORM) \
+		-I "$(ANDROID_PLATFORM)" \
 		--manifest android/AndroidManifest.xml \
-		-A $(ANDROID_APK_STAGE)/assets
-	cd $(ANDROID_APK_STAGE) && zip -0 -q -r ../$(notdir $(ANDROID_APK_UNSIGNED)) lib/ && zip -q ../$(notdir $(ANDROID_APK_UNSIGNED)) classes.dex
-	$(ANDROID_BUILD_TOOLS)/zipalign -f -p 4 $(ANDROID_APK_UNSIGNED) $(ANDROID_APK_ALIGNED)
-	$(ANDROID_BUILD_TOOLS)/apksigner sign \
-		--ks $(ANDROID_KEYSTORE) \
-		--ks-pass pass:android \
-		--key-pass pass:android \
-		--out $(ANDROID_APK_SIGNED) \
-		$(ANDROID_APK_ALIGNED)
-	@echo "==> 已完成測試簽名 APK：$(ANDROID_APK_SIGNED)"
+		-A $(ANDROID_ASSETS_STAGE)
+	$(MICHELLE_CMD) pack $(ANDROID_APK_UNSIGNED) $(ANDROID_APK_STAGE) $(ANDROID_APK_ALIGNED)
+	$(MICHELLE_CMD) sign-debug $(ANDROID_KEYSTORE) $(ANDROID_KEY_PASS) \
+		$(ANDROID_APK_ALIGNED) $(ANDROID_APK_SIGNED) $(ANDROID_LINEAGE)
+	@echo "==> 已完成測試簽名 APK (v3)：$(ANDROID_APK_SIGNED)"
 
 # ==========================================
 # Windows 64-bit 交叉編譯目標 (-mwindows 純圖形視窗無小黑框)

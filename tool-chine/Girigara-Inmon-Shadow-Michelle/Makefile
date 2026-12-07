@@ -13,7 +13,7 @@ SHARED_FLAGS     := -shared -DGIRIGARA_BUILD_SHARED
 LINUX_CXX        := g++
 LINUX_OUT        := $(BUILD_DIR)/linux/$(TARGET_BASE)
 LINUX_SO_OUT     := $(BUILD_DIR)/linux/lib$(TARGET_BASE).so
-LINUX_LDFLAGS    := -lssl -lcrypto
+LINUX_LDFLAGS    := -lssl -lcrypto -lminiz
 
 # ==============================================================================
 # 2. Windows 原生編譯 (MinGW-w64 UCRT)
@@ -25,7 +25,7 @@ WIN64_CXX        := g++
 WIN64_OUT        := $(BUILD_DIR)/win64/$(TARGET_BASE).exe
 WIN64_DLL_OUT    := $(BUILD_DIR)/win64/$(TARGET_BASE).dll
 WIN64_IMPLIB_OUT := $(BUILD_DIR)/win64/lib$(TARGET_BASE).dll.a
-WIN64_LDFLAGS    := $(WIN64_LIB_FLAGS) -lssl -lcrypto -lws2_32 -lcrypt32
+WIN64_LDFLAGS    := $(WIN64_LIB_FLAGS) -lssl -lcrypto -lminiz -lws2_32 -lcrypt32
 
 # ==============================================================================
 # 3. Linux 交叉編譯 Windows (Fedora mingw64-openssl)
@@ -34,7 +34,7 @@ CROSS_CXX        := x86_64-w64-mingw32-g++
 CROSS_OUT        := $(BUILD_DIR)/win64-cross/$(TARGET_BASE).exe
 CROSS_DLL_OUT    := $(BUILD_DIR)/win64-cross/$(TARGET_BASE).dll
 CROSS_IMPLIB_OUT := $(BUILD_DIR)/win64-cross/lib$(TARGET_BASE).dll.a
-CROSS_LDFLAGS    := -lssl -lcrypto -lws2_32 -lcrypt32 -static-libgcc -static-libstdc++
+CROSS_LDFLAGS    := -lssl -lcrypto -lminiz -lws2_32 -lcrypt32 -static-libgcc -static-libstdc++
 
 .PHONY: all linux linux-shared linux-all \
         win64 win64-shared win64-all \
