@@ -344,6 +344,42 @@ void UIRenderer::drawQuad(float x, float y, float width, float height,
     m_quadMesh.draw(m_currentCmd);
 }
 
+void UIRenderer::drawRoundedQuad(float x, float y, float width, float height, float radius,
+                                 float r, float g, float b, float a) {
+    if (m_currentCmd == VK_NULL_HANDLE) return;
+
+    VkDescriptorSet descSet = m_whiteTexture.getDescriptorSet();
+    vkCmdBindDescriptorSets(m_currentCmd, VK_PIPELINE_BIND_POINT_GRAPHICS, m_pipelineLayout, 0, 1, &descSet, 0, nullptr);
+
+    UIPushConstants pc{};
+    pc.rect = { x, y, width, height };
+    pc.color = { r, g, b, a };
+    pc.params = { 3.0f, radius, m_screenWidth, m_screenHeight };
+
+    vkCmdPushConstants(m_currentCmd, m_pipelineLayout,
+                       VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT,
+                       0, sizeof(UIPushConstants), &pc);
+    m_quadMesh.draw(m_currentCmd);
+}
+
+void UIRenderer::drawCheckmark(float x, float y, float width, float height, float strokeWidth,
+                               float r, float g, float b, float a) {
+    if (m_currentCmd == VK_NULL_HANDLE) return;
+
+    VkDescriptorSet descSet = m_whiteTexture.getDescriptorSet();
+    vkCmdBindDescriptorSets(m_currentCmd, VK_PIPELINE_BIND_POINT_GRAPHICS, m_pipelineLayout, 0, 1, &descSet, 0, nullptr);
+
+    UIPushConstants pc{};
+    pc.rect = { x, y, width, height };
+    pc.color = { r, g, b, a };
+    pc.params = { 4.0f, strokeWidth, m_screenWidth, m_screenHeight };
+
+    vkCmdPushConstants(m_currentCmd, m_pipelineLayout,
+                       VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT,
+                       0, sizeof(UIPushConstants), &pc);
+    m_quadMesh.draw(m_currentCmd);
+}
+
 void UIRenderer::drawTexture(float x, float y, float width, float height,
                              const VulkanTexture& texture,
                              float r, float g, float b, float a, int renderMode) {

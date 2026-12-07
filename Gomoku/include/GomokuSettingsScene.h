@@ -7,7 +7,7 @@
 #include <Scene/Scene.h>
 #include <memory>
 
-class UIButton;
+class UIToggleSwitch;
 
 enum class GomokuReturnTarget {
     Menu,
@@ -35,7 +35,7 @@ private:
     GomokuReturnTarget m_returnTarget = GomokuReturnTarget::Menu;
     std::shared_ptr<GomokuRules> m_savedRules;
     std::shared_ptr<bool> m_alive;
-    UIButton* m_keepScreenBtn = nullptr;
+    UIToggleSwitch* m_keepScreenSwitch = nullptr;
 };
 
 #endif // GOMOKU_SETTINGS_SCENE_H

@@ -70,6 +70,9 @@ GUI_COMMON_SRC = \
 	src/UI/UIContainer.cpp \
 	src/UI/UIPanel.cpp \
 	src/UI/UIButton.cpp \
+	src/UI/UIToggleBase.cpp \
+	src/UI/UICheckbox.cpp \
+	src/UI/UIToggleSwitch.cpp \
 	src/UI/UIText.cpp \
 	src/UI/UIWindow.cpp \
 	src/UI/UIHorizontalLayout.cpp \

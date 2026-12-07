@@ -54,6 +54,24 @@ public:
         drawQuad(x, y, width, height, color[0], color[1], color[2], color[3]);
     }
 
+    // 1b. 平面圓角矩形 / 膠囊 / 圓形 SDF Quad（radius 為圓角半徑像素）
+    void drawRoundedQuad(float x, float y, float width, float height, float radius,
+                         float r = 1.0f, float g = 1.0f, float b = 1.0f, float a = 1.0f);
+
+    void drawRoundedQuad(float x, float y, float width, float height, float radius, const float* color) {
+        if (!color) return;
+        drawRoundedQuad(x, y, width, height, radius, color[0], color[1], color[2], color[3]);
+    }
+
+    // 1c. 平面打勾符號 SDF
+    void drawCheckmark(float x, float y, float width, float height, float strokeWidth,
+                       float r = 1.0f, float g = 1.0f, float b = 1.0f, float a = 1.0f);
+
+    void drawCheckmark(float x, float y, float width, float height, float strokeWidth, const float* color) {
+        if (!color) return;
+        drawCheckmark(x, y, width, height, strokeWidth, color[0], color[1], color[2], color[3]);
+    }
+
     // 2. 直接繪製原生 VulkanTexture（供 UIText、UIViewport 離屏視口使用）
     void drawTexture(float x, float y, float width, float height,
                      const VulkanTexture& texture,

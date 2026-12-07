@@ -1,4 +1,7 @@
 # ProjectGirigara — 專案架構與開發脈絡
+
+> **優先閱讀規範**：開始閱讀程式碼或進行任何功能設計與修改前，**請優先閱讀根目錄 `Specifications/` 資料夾底下的全部規格文件**（包含 `Specifications/UI/` 內的 UI 系統大綱與各組件規格、主迴圈模式規格、工具規格等），以確保實作與既有架構完全對齊。
+
 - **專案目標**
   - **概要** : 實作一套具備「顯示與邏輯解耦」、「多實體原生輸入（Multi-Seat）」與「多場景並行模擬」的雙端（Client / Headless Server）遊戲引擎（Decoupled Multi-Scene & Multi-Input Game Engine）。
   - **介紹** : 本專案打破傳統遊戲引擎「單一執行個體僅綁定單一輸入焦點與單一主場景」的限制，建立顯示（Presentation）與邏輯模擬（Simulation）完全分離的多對多架構。透過攔截並區分作業系統底層的多組實體鍵盤與滑鼠訊號（Raw Input / Multi-device），引擎允許單一主機同時獨立操控多個角色，無需啟動多個遊戲視窗即可提供原生的本機多人（Local Co-op / Multi-Seat）與連線混合體驗。
@@ -50,7 +53,7 @@
   - `NetworkSystem`：橋接 `ENetNode` ↔ `EventBus` ↔ `SceneManager`，維護多對多 `Peer ↔ SceneID` 路由表；入站依 `targetSceneId` 投遞至 `EventBus` 或各 `Scene` 專屬的執行緒安全收件匣（`Scene::enqueueNetMessage` / `drainNetMessages`），出站由各執行緒透過 `EventBus::enqueue(NetSendPacketEvent / NetBroadcastPacketEvent)` 安全發送。
 - **UI 系統 (`UIManager` + `UIFactory`)**：
   - 支援像素與百分比定位（`xPercent`, `yPercent`, `wPercent`, `hPercent`）以適應 HiDPI 與視窗縮放。
-  - 內建元件：`Panel`、`Text`（UTF-8/UTF-32 轉碼）、`Button`（含冷卻與鎖定狀態）、`InputField`、`Window`（可拖曳獨立視口容器）、`Viewport`（`UIViewport` 離屏渲染畫布）、`VerticalLayout`、`HorizontalLayout`、`SlantedLayout`、`ScrollView`、`UIConsole`（動態氣泡 `console_bg.frag.spv`）、`UISettingsMenu`（由 `SettingsRegistry` 驅動）。
+  - 內建元件：`Panel`、`Text`（UTF-8/UTF-32 轉碼）、`Button`（含冷卻與鎖定狀態）、`Checkbox` / `ToggleSwitch`（共用 `UIToggleBase`，支援互斥／連動／半連動與不可互動聯動）、`InputField`、`Window`（可拖曳獨立視口容器）、`Viewport`（`UIViewport` 離屏渲染畫布）、`VerticalLayout`、`HorizontalLayout`、`SlantedLayout`、`ScrollView`、`UIConsole`（動態氣泡 `console_bg.frag.spv`）、`UISettingsMenu`（由 `SettingsRegistry` 驅動）。詳見 `Specifications/UI/README.md`。
 - **Console 指令系統 (`ConsoleSystem`)**：純 C++ 指令註冊表（`registerCommand` / `unregisterCommand`，內建 `clear` 與 `help`）。
 
 ## 4. 當前待補齊的核心缺口

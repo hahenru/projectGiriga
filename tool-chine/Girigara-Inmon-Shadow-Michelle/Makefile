@@ -25,7 +25,7 @@ WIN64_CXX        := g++
 WIN64_OUT        := $(BUILD_DIR)/win64/$(TARGET_BASE).exe
 WIN64_DLL_OUT    := $(BUILD_DIR)/win64/$(TARGET_BASE).dll
 WIN64_IMPLIB_OUT := $(BUILD_DIR)/win64/lib$(TARGET_BASE).dll.a
-WIN64_LDFLAGS    := $(WIN64_LIB_FLAGS) -lssl -lcrypto -lminiz -lws2_32 -lcrypt32
+WIN64_LDFLAGS    := $(WIN64_LIB_FLAGS) -lssl -lcrypto -lminiz -lws2_32 -lcrypt32 -static-libgcc -static-libstdc++
 
 # ==============================================================================
 # 3. Linux 交叉編譯 Windows (Fedora mingw64-openssl)

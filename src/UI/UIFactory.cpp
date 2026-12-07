@@ -4,6 +4,8 @@
 #include <UI/UIInputField.h>
 #include <UI/UIPanel.h>
 #include <UI/UIWindow.h>
+#include <UI/UICheckbox.h>
+#include <UI/UIToggleSwitch.h>
 
 void UIFactory::registerType(const std::string& typeName, CreatorFunc creator) {
     m_creators[typeName] = std::move(creator);
@@ -121,5 +123,39 @@ void UIFactory::registerBuiltinTypes() {
                                           fontSz,
                                           std::move(fontName)
         );
+    });
+
+    // 5. 勾選方塊 (UICheckbox)
+    registerType("Checkbox", [](const UIBuildContext& ctx, const UIPropMap& p) {
+        auto cb = std::make_unique<UICheckbox>(
+            getFloat(p, "x"),
+            getFloat(p, "y"),
+            getFloat(p, "w", 24.0f),
+            getFloat(p, "h", 24.0f)
+        );
+        cb->setChecked(getBool(p, "checked", false), false, false);
+        cb->setInteractable(getBool(p, "interactable", true));
+        cb->setAllowCheck(getBool(p, "allowCheck", true));
+        cb->setAllowUncheck(getBool(p, "allowUncheck", true));
+        std::string text = getString(p, "text");
+        if (!text.empty()) {
+            cb->setLabel(ctx.resources, EncodingUtils::utf8ToUtf32(text));
+        }
+        return cb;
+    });
+
+    // 6. 平面膠囊開關 (UIToggleSwitch)
+    registerType("ToggleSwitch", [](const UIBuildContext&, const UIPropMap& p) {
+        auto sw = std::make_unique<UIToggleSwitch>(
+            getFloat(p, "x"),
+            getFloat(p, "y"),
+            getFloat(p, "w", 52.0f),
+            getFloat(p, "h", 28.0f)
+        );
+        sw->setChecked(getBool(p, "checked", false), false, false);
+        sw->setInteractable(getBool(p, "interactable", true));
+        sw->setAllowCheck(getBool(p, "allowCheck", true));
+        sw->setAllowUncheck(getBool(p, "allowUncheck", true));
+        return sw;
     });
 }

@@ -12,6 +12,7 @@
 #include <UI/UIButton.h>
 #include <UI/UIPanel.h>
 #include <UI/UIText.h>
+#include <UI/UIToggleSwitch.h>
 #include <algorithm>
 #include <cmath>
 #include <cstdint>
@@ -381,7 +382,7 @@ void GomokuSettingsScene::onEnter() {
 
 void GomokuSettingsScene::onExit() {
     *m_alive = false;
-    m_keepScreenBtn = nullptr;
+    m_keepScreenSwitch = nullptr;
 }
 
 std::u32string GomokuSettingsScene::loadCreditsContent() const {
@@ -399,31 +400,8 @@ std::u32string GomokuSettingsScene::loadCreditsContent() const {
 }
 
 void GomokuSettingsScene::refreshKeepScreenOnButton() {
-    if (!m_keepScreenBtn || !m_appCtx) return;
-
-    if (m_appCtx->keepScreenOn) {
-        m_keepScreenBtn->setColors({
-            .normal   = {0.24f, 0.62f, 0.42f, 1.0f},
-            .hovered  = {0.30f, 0.72f, 0.50f, 1.0f},
-            .pressed  = {0.18f, 0.48f, 0.32f, 1.0f},
-            .disabled = {0.25f, 0.25f, 0.25f, 0.6f}
-        });
-        if (auto* lbl = m_keepScreenBtn->setLabel(*m_ctx.resources, U"開啟", 1.0f, 1.0f, 1.0f, 1.0f)) {
-            lbl->setFontSize(36);
-            m_keepScreenBtn->markTransformDirty();
-        }
-    } else {
-        m_keepScreenBtn->setColors({
-            .normal   = {0.34f, 0.36f, 0.44f, 1.0f},
-            .hovered  = {0.44f, 0.46f, 0.54f, 1.0f},
-            .pressed  = {0.26f, 0.28f, 0.36f, 1.0f},
-            .disabled = {0.25f, 0.25f, 0.25f, 0.6f}
-        });
-        if (auto* lbl = m_keepScreenBtn->setLabel(*m_ctx.resources, U"關閉", 0.92f, 0.92f, 0.95f, 1.0f)) {
-            lbl->setFontSize(36);
-            m_keepScreenBtn->markTransformDirty();
-        }
-    }
+    if (!m_keepScreenSwitch || !m_appCtx) return;
+    m_keepScreenSwitch->setChecked(m_appCtx->keepScreenOn, false, false);
 }
 
 std::unique_ptr<UIContainer> GomokuSettingsScene::createUI() {
@@ -471,28 +449,29 @@ std::unique_ptr<UIContainer> GomokuSettingsScene::createUI() {
     card->setBorderColor(0.72f, 0.58f, 0.34f, 0.85f);
     card->setBorderWidth(2.0f);
 
-    // 設定項：遊戲中禁止螢幕暗下
-    auto* keepScreenLabel = card->emplaceChild<UIText>(0.0f, 0.0f, *m_ctx.resources, U"遊戲中禁止螢幕暗下", 42);
-    keepScreenLabel->setPositionPercent(6.0f, 18.0f);
-    keepScreenLabel->setColor(0.94f, 0.95f, 0.98f, 1.0f);
+    // 設定項：遊戲中禁止螢幕暗下（僅於支援該能力的平台，如 Android 顯示）
+    if (m_appCtx && m_appCtx->onSetKeepScreenOn) {
+        auto* keepScreenLabel = card->emplaceChild<UIText>(0.0f, 0.0f, *m_ctx.resources, U"遊戲中禁止螢幕暗下", 42);
+        keepScreenLabel->setPositionPercent(6.0f, 18.0f);
+        keepScreenLabel->setColor(0.94f, 0.95f, 0.98f, 1.0f);
 
-    auto* keepScreenDesc = card->emplaceChild<UIText>(0.0f, 0.0f, *m_ctx.resources, U"開啟後於對弈期間保持螢幕恆亮，避免自動休眠變暗", 28);
-    keepScreenDesc->setPositionPercent(6.0f, 36.0f);
-    keepScreenDesc->setColor(0.72f, 0.76f, 0.86f, 1.0f);
+        auto* keepScreenDesc = card->emplaceChild<UIText>(0.0f, 0.0f, *m_ctx.resources, U"開啟後於對弈期間保持螢幕恆亮，避免自動休眠變暗", 28);
+        keepScreenDesc->setPositionPercent(6.0f, 36.0f);
+        keepScreenDesc->setColor(0.72f, 0.76f, 0.86f, 1.0f);
 
-    m_keepScreenBtn = card->emplaceChild<UIButton>(0.0f, 0.0f, 200.0f, 76.0f);
-    m_keepScreenBtn->setPositionPercent(72.0f, 16.0f);
-    m_keepScreenBtn->setSizePercent(22.0f, 22.0f);
-    m_keepScreenBtn->setOnClick([this, alive]() {
-        if (!*alive || !m_appCtx) return;
-        m_appCtx->setKeepScreenOn(!m_appCtx->keepScreenOn);
-        refreshKeepScreenOnButton();
-        if (m_ctx.logger) {
-            m_ctx.logger->info(m_appCtx->keepScreenOn
-                                   ? "[Gomoku] 已開啟：遊戲中禁止螢幕暗下"
-                                   : "[Gomoku] 已關閉：遊戲中禁止螢幕暗下");
-        }
-    });
+        m_keepScreenSwitch = card->emplaceChild<UIToggleSwitch>(0.0f, 0.0f, 96.0f, 52.0f);
+        m_keepScreenSwitch->setPositionPercent(80.0f, 20.0f);
+        m_keepScreenSwitch->setSizePercent(12.0f, 14.0f);
+        m_keepScreenSwitch->setOnChange([this, alive](bool checked) {
+            if (!*alive || !m_appCtx) return;
+            m_appCtx->setKeepScreenOn(checked);
+            if (m_ctx.logger) {
+                m_ctx.logger->info(m_appCtx->keepScreenOn
+                                       ? "[Gomoku] 已開啟：遊戲中禁止螢幕暗下"
+                                       : "[Gomoku] 已關閉：遊戲中禁止螢幕暗下");
+            }
+        });
+    }
 
     // 滿版文字滾動框（掛載於 root 最上層）
     auto* creditsOverlay = root->emplaceChild<CreditsScrollOverlay>(*m_ctx.resources, *m_ctx.eventBus);
