@@ -43,9 +43,23 @@ LINUX_BIN_LDFLAGS = -L$(LINUX_OUT_DIR) -L$(ENGINE_ROOT)/build/linux -lgame1 -lfa
 # ==========================================
 # [2] Android NDK 建置與測試簽名 APK 設定 (minSdk 33 / targetSdk 36, arm64-v8a)
 # ==========================================
-ANDROID_HOME        := $(if $(wildcard $(ANDROID_HOME)/ndk/*),$(ANDROID_HOME),$(HOME)/Android/Sdk)
-ANDROID_NDK_HOME    := $(if $(wildcard $(ANDROID_NDK_HOME)/toolchains),$(ANDROID_NDK_HOME),$(firstword $(wildcard $(ANDROID_HOME)/ndk/*)))
-ANDROID_BUILD_TOOLS := $(if $(wildcard $(ANDROID_BUILD_TOOLS)/aapt2),$(ANDROID_BUILD_TOOLS),$(firstword $(wildcard $(ANDROID_HOME)/build-tools/*)))
+ifeq ($(OS),Windows_NT)
+    ANDROID_HOME_NORM   := $(subst \,/,$(ANDROID_HOME))
+    ANDROID_NDK_NORM    := $(subst \,/,$(ANDROID_NDK_HOME))
+    ANDROID_HOME        := $(if $(wildcard $(ANDROID_HOME_NORM)/ndk/*),$(ANDROID_HOME_NORM),$(subst \,/,$(LOCALAPPDATA))/Android/Sdk)
+    ANDROID_NDK_HOME    := $(if $(wildcard $(ANDROID_NDK_NORM)/toolchains),$(ANDROID_NDK_NORM),$(firstword $(wildcard $(ANDROID_HOME)/ndk/*)))
+    ANDROID_BUILD_TOOLS := $(if $(wildcard $(subst \,/,$(ANDROID_BUILD_TOOLS))/aapt2*),$(subst \,/,$(ANDROID_BUILD_TOOLS)),$(firstword $(wildcard $(ANDROID_HOME)/build-tools/*)))
+    ANDROID_SYSROOT     ?= $(if $(CXX_PATH),$(subst \,/,$(CXX_PATH))/arm-v8a,$(subst \,/,$(USERPROFILE))/Android/sysroot-arm64)
+    ANDROID_HOST_TAG     = windows-x86_64
+    ANDROID_CXX_EXT      = .cmd
+else
+    ANDROID_HOME        := $(if $(wildcard $(ANDROID_HOME)/ndk/*),$(ANDROID_HOME),$(HOME)/Android/Sdk)
+    ANDROID_NDK_HOME    := $(if $(wildcard $(ANDROID_NDK_HOME)/toolchains),$(ANDROID_NDK_HOME),$(firstword $(wildcard $(ANDROID_HOME)/ndk/*)))
+    ANDROID_BUILD_TOOLS := $(if $(wildcard $(ANDROID_BUILD_TOOLS)/aapt2),$(ANDROID_BUILD_TOOLS),$(firstword $(wildcard $(ANDROID_HOME)/build-tools/*)))
+    ANDROID_SYSROOT     ?= $(if $(CXX_PATH),$(CXX_PATH)/arm-v8a,$(HOME)/Android/sysroot-arm64)
+    ANDROID_HOST_TAG     = linux-x86_64
+    ANDROID_CXX_EXT      =
+endif
 ANDROID_PLATFORM    ?= $(ANDROID_HOME)/platforms/android-36/android.jar
 ANDROID_ABI          = arm64-v8a
 ANDROID_API_MIN      = 33
@@ -58,16 +72,20 @@ ANDROID_APK_UNSIGNED = build/android/com.hahenru.gomoku-unsigned.apk
 ANDROID_APK_ALIGNED  = build/android/com.hahenru.gomoku-aligned.apk
 ANDROID_APK_SIGNED   = build/android/com.hahenru.gomoku-debug.apk
 ENGINE_ANDROID_DIR  ?= $(ENGINE_ROOT)/build/AndroidSo/$(ANDROID_ABI)
-ANDROID_CXX          = $(ANDROID_NDK_HOME)/toolchains/llvm/prebuilt/linux-x86_64/bin/aarch64-linux-android$(ANDROID_API_MIN)-clang++
-ANDROID_CC           = $(ANDROID_NDK_HOME)/toolchains/llvm/prebuilt/linux-x86_64/bin/aarch64-linux-android$(ANDROID_API_MIN)-clang
+ifeq ($(OS),Windows_NT)
+    ANDROID_CXX      = "$(subst /,\,$(ANDROID_NDK_HOME)/toolchains/llvm/prebuilt/$(ANDROID_HOST_TAG)/bin/aarch64-linux-android$(ANDROID_API_MIN)-clang++$(ANDROID_CXX_EXT))"
+    ANDROID_CC       = "$(subst /,\,$(ANDROID_NDK_HOME)/toolchains/llvm/prebuilt/$(ANDROID_HOST_TAG)/bin/aarch64-linux-android$(ANDROID_API_MIN)-clang$(ANDROID_CXX_EXT))"
+else
+    ANDROID_CXX      = $(ANDROID_NDK_HOME)/toolchains/llvm/prebuilt/$(ANDROID_HOST_TAG)/bin/aarch64-linux-android$(ANDROID_API_MIN)-clang++
+    ANDROID_CC       = $(ANDROID_NDK_HOME)/toolchains/llvm/prebuilt/$(ANDROID_HOST_TAG)/bin/aarch64-linux-android$(ANDROID_API_MIN)-clang
+endif
 ANDROID_GLUE_DIR     = $(ANDROID_NDK_HOME)/sources/android/native_app_glue
 ANDROID_GLUE_OBJ     = $(ANDROID_OBJ_DIR)/android_native_app_glue.o
-ANDROID_LIBCPP_SO    = $(ANDROID_NDK_HOME)/toolchains/llvm/prebuilt/linux-x86_64/sysroot/usr/lib/aarch64-linux-android/libc++_shared.so
+ANDROID_LIBCPP_SO    = $(ANDROID_NDK_HOME)/toolchains/llvm/prebuilt/$(ANDROID_HOST_TAG)/sysroot/usr/lib/aarch64-linux-android/libc++_shared.so
 
-ANDROID_SYSROOT     ?= $(HOME)/Android/sysroot-arm64
 ANDROID_CXXFLAGS = -O2 -std=c++23 -MMD -MP -fPIC -DGOMOKU_BUILD_SHARED -DGIRIGARA_USE_SHARED \
-                   -I./include -I$(ENGINE_ROOT)/include -I$(ANDROID_GLUE_DIR) \
-                   -I$(ANDROID_SYSROOT)/include -I$(ANDROID_SYSROOT)/include/freetype2
+                   -I./include -I$(ENGINE_ROOT)/include -I"$(ANDROID_GLUE_DIR)" \
+                   -I"$(ANDROID_SYSROOT)/include" -I"$(ANDROID_SYSROOT)/include/freetype2"
 ANDROID_LDFLAGS  = -shared -Wl,--no-undefined -u ANativeActivity_onCreate -L$(ENGINE_ANDROID_DIR) -lfanchfe -landroid -llog -lvulkan -lc++_shared
 
 ANDROID_GAME_SRC = $(GAME_LIB_SRC) src/GomokuAndroidMain.cpp

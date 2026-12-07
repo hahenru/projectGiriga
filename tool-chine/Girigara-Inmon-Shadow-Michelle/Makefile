@@ -18,11 +18,14 @@ LINUX_LDFLAGS    := -lssl -lcrypto
 # ==============================================================================
 # 2. Windows 原生編譯 (MinGW-w64 UCRT)
 # ==============================================================================
+WIN64_SYSROOT    ?= $(if $(CXX_PATH),$(subst \,/,$(CXX_PATH))/x86-64,)
+WIN64_INC_FLAGS  := $(if $(WIN64_SYSROOT),-I"$(WIN64_SYSROOT)/include")
+WIN64_LIB_FLAGS  := $(if $(WIN64_SYSROOT),-L"$(WIN64_SYSROOT)/lib")
 WIN64_CXX        := g++
 WIN64_OUT        := $(BUILD_DIR)/win64/$(TARGET_BASE).exe
 WIN64_DLL_OUT    := $(BUILD_DIR)/win64/$(TARGET_BASE).dll
 WIN64_IMPLIB_OUT := $(BUILD_DIR)/win64/lib$(TARGET_BASE).dll.a
-WIN64_LDFLAGS    := -lssl -lcrypto -lws2_32 -lcrypt32
+WIN64_LDFLAGS    := $(WIN64_LIB_FLAGS) -lssl -lcrypto -lws2_32 -lcrypt32
 
 # ==============================================================================
 # 3. Linux 交叉編譯 Windows (Fedora mingw64-openssl)
@@ -60,12 +63,20 @@ win64-shared: $(WIN64_DLL_OUT)
 win64-all: $(WIN64_OUT) $(WIN64_DLL_OUT)
 
 $(WIN64_OUT): $(SRC) $(HDR)
+ifeq ($(OS),Windows_NT)
+	@if not exist "$(subst /,\,$(dir $@))" mkdir "$(subst /,\,$(dir $@))"
+else
 	@mkdir -p $(dir $@)
-	$(WIN64_CXX) $(CXX_COMMON_FLAGS) $(SRC) -o $@ $(WIN64_LDFLAGS)
+endif
+	$(WIN64_CXX) $(CXX_COMMON_FLAGS) $(WIN64_INC_FLAGS) $(SRC) -o $@ $(WIN64_LDFLAGS)
 
 $(WIN64_DLL_OUT): $(SRC) $(HDR)
+ifeq ($(OS),Windows_NT)
+	@if not exist "$(subst /,\,$(dir $@))" mkdir "$(subst /,\,$(dir $@))"
+else
 	@mkdir -p $(dir $@)
-	$(WIN64_CXX) $(CXX_COMMON_FLAGS) $(SHARED_FLAGS) -fvisibility=hidden -fvisibility-inlines-hidden $(SRC) -o $@ -Wl,--out-implib,$(WIN64_IMPLIB_OUT) $(WIN64_LDFLAGS)
+endif
+	$(WIN64_CXX) $(CXX_COMMON_FLAGS) $(WIN64_INC_FLAGS) $(SHARED_FLAGS) -fvisibility=hidden -fvisibility-inlines-hidden $(SRC) -o $@ -Wl,--out-implib,$(WIN64_IMPLIB_OUT) $(WIN64_LDFLAGS)
 
 # --- Linux Cross-Compile Windows Targets ---
 win64-cross: $(CROSS_OUT)

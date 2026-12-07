@@ -14,17 +14,21 @@ WIN_NAT_LIB_AKIRA       = $(WIN_NAT_OUT_DIR)/akira.dll
 WIN_NAT_LIB_NORYK       = $(WIN_NAT_OUT_DIR)/noryk.dll
 PACKAGE_WIN_NAT         = $(WIN_NAT_OUT_DIR)/ProjectGirigara_win64_native.zip
 
+WIN_NAT_SYSROOT  ?= $(if $(CXX_PATH),$(subst \,/,$(CXX_PATH))/x86-64,)
+WIN_NAT_INC_FLAGS = $(if $(WIN_NAT_SYSROOT),-I"$(WIN_NAT_SYSROOT)/include" -I"$(WIN_NAT_SYSROOT)/include/freetype2")
+WIN_NAT_LIB_FLAGS = $(if $(WIN_NAT_SYSROOT),-L"$(WIN_NAT_SYSROOT)/lib")
+
 WIN_NAT_WINDRES  = windres
 WIN_NAT_CXX      = g++
 WIN_NAT_CC       = gcc
-WIN_NAT_CXXFLAGS = -g -std=c++23 -MMD -MP -I./include -I"$(VULKAN_SDK)/Include" -I"$(VULKAN_SDK)/Include/vma"
-WIN_NAT_CFLAGS   = -g -MMD -MP -I./include
+WIN_NAT_CXXFLAGS = -g -std=c++23 -MMD -MP -I./include -I"$(VULKAN_SDK)/Include" -I"$(VULKAN_SDK)/Include/vma" $(WIN_NAT_INC_FLAGS)
+WIN_NAT_CFLAGS   = -g -MMD -MP -I./include $(WIN_NAT_INC_FLAGS)
 
-WIN_NAT_LDFLAGS = -mwindows -Wl,--subsystem,windows -L"$(VULKAN_SDK)/Lib" -L"$(VULKAN_SDK)/Lib" \
+WIN_NAT_LDFLAGS = -mwindows -Wl,--subsystem,windows -L"$(VULKAN_SDK)/Lib" $(WIN_NAT_LIB_FLAGS) \
                   -lglfw3 -lvulkan-1 -lvk-bootstrap -lfreetype -lgdi32 -lpthread -lole32 \
                   -lenet -lws2_32 -liphlpapi -lwinmm -lminiz
 
-WIN_NAT_SERVER_LDFLAGS = -lpthread -lenet -lws2_32 -lwinmm -lminiz
+WIN_NAT_SERVER_LDFLAGS = $(WIN_NAT_LIB_FLAGS) -lpthread -lenet -lws2_32 -liphlpapi -lwinmm -lminiz
 
 WIN_NAT_CLIENT_OBJS = $(patsubst src/%.cpp, $(WIN_NAT_CLIENT_OBJ_DIR)/%.o, $(filter %.cpp, $(ALL_CLIENT_SRC))) \
                       $(patsubst src/%.c,   $(WIN_NAT_CLIENT_OBJ_DIR)/%.o, $(filter %.c,   $(ALL_CLIENT_SRC)))
