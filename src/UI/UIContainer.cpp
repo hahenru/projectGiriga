@@ -137,6 +137,20 @@ bool UIContainer::handleKey(int key, int scancode, int action, int mods) {
     return !m_passThrough;
 }
 
+bool UIContainer::handleBackNavigation(int phase, float progress, int swipeEdge) {
+    if (!isVisible()) return false;
+
+    for (auto it = m_children.rbegin(); it != m_children.rend(); ++it) {
+        if ((*it) && (*it)->isVisible()) {
+            if ((*it)->handleBackNavigation(phase, progress, swipeEdge)) {
+                return true;
+            }
+        }
+    }
+
+    return isBackNavigationBlocked();
+}
+
 void UIContainer::bringToFront(UIElement* element) {
     if (!element || m_children.empty()) return;
     auto it = std::find_if(m_children.begin(), m_children.end(),

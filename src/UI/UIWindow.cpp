@@ -179,6 +179,26 @@ bool UIWindow::handleKey(int key, int scancode, int action, int mods) {
     return m_container.handleKey(key, scancode, action, mods);
 }
 
+bool UIWindow::handleBackNavigation(int phase, float progress, int swipeEdge) {
+    if (!m_visible) return false;
+
+    if (m_container.handleBackNavigation(phase, progress, swipeEdge)) {
+        return true;
+    }
+
+    if (isBackNavigationBlocked()) {
+        return true;
+    }
+
+    // 3 == BackNavigationPhase::Invoked
+    if (isCloseOnEscEnabled() && phase == 3) {
+        setVisible(false);
+        return true;
+    }
+
+    return false;
+}
+
 void UIWindow::markTransformDirty() {
     UIElement::markTransformDirty(); // 先標記自己
 

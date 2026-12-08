@@ -46,6 +46,7 @@ public:
     bool handleMouseMove(double x, double y) override;
     bool handleMouseButton(int button, int action, int mods, double x, double y) override;
     bool handleKey(int key, int scancode, int action, int mods) override;
+    bool handleBackNavigation(int phase, float progress, int swipeEdge) override;
     bool isDragging() const { return m_isDragging; }
     // ★ 主動將視窗位置約束在螢幕可見區域內
     void clampPosition(float screenW, float screenH);

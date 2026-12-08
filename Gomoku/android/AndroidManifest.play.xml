@@ -1,0 +1,67 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Google Play 發行版 Manifest（無 <queries>，僅走標準 System.loadLibrary 載入流程） -->
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    package="com.hahenru.gomoku"
+    android:versionCode="1"
+    android:versionName="0.1.0">
+
+    <!-- 最低 Android 13 (API 33)，目標 Android 16 (API 36) -->
+    <uses-sdk
+        android:minSdkVersion="33"
+        android:targetSdkVersion="36" />
+
+    <!-- 允許遊戲中保持螢幕恆亮（禁止螢幕暗下） -->
+    <uses-permission android:name="android.permission.WAKE_LOCK" />
+    <!-- 區域網路多人對戰與 UPnP NAT 鑿洞權限 -->
+    <uses-permission android:name="android.permission.INTERNET" />
+    <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
+    <uses-permission android:name="android.permission.CHANGE_WIFI_MULTICAST_STATE" />
+
+    <!-- Vulkan 1.3 硬體需求 -->
+    <uses-feature
+        android:name="android.hardware.vulkan.version"
+        android:version="0x00403000"
+        android:required="true" />
+
+    <application
+        android:label="Gomoku"
+        android:allowBackup="true"
+        android:enableOnBackInvokedCallback="true"
+        android:hasCode="true">
+
+        <activity
+            android:name="com.hahenru.girigara.GirigaraActivity"
+            android:exported="true"
+            android:launchMode="singleTask"
+            android:screenOrientation="landscape"
+            android:theme="@android:style/Theme.NoTitleBar.Fullscreen"
+            android:configChanges="orientation|keyboardHidden|screenSize|screenLayout|smallestScreenSize">
+
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+
+            <!-- 自訂深度連結：gomaru://knockthedoor?ip=192.168.1.50&port=25565 -->
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data
+                    android:scheme="gomaru"
+                    android:host="knockthedoor" />
+            </intent-filter>
+
+            <!-- HTTPS 深度連結：https://gomoku.hahenru.com/join?ip=...&port=... -->
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data
+                    android:scheme="https"
+                    android:host="gomoku.hahenru.com"
+                    android:pathPrefix="/join" />
+            </intent-filter>
+        </activity>
+    </application>
+</manifest>

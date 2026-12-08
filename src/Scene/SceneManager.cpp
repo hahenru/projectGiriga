@@ -1,13 +1,40 @@
 #include <Scene/SceneManager.h>
+#include <UI/UIContainer.h>
 #include <algorithm>
 #include <chrono>
 #include <future>
 
 SceneManager::SceneManager(CoreContext& ctx)
-    : m_ctx(ctx) {}
+    : m_ctx(ctx) {
+    bindBackNavigationEvent();
+}
 
 SceneManager::~SceneManager() {
+    if (m_ctx.eventBus) {
+        m_ctx.eventBus->unsubscribeByOwner(getID());
+    }
     stopAndClearAllImmediate();
+}
+
+void SceneManager::bindBackNavigationEvent() {
+    if (!m_ctx.eventBus) return;
+    // 第二順位（排在 UIManager subscribePriority 之後）：僅派發給目前堆疊最頂層場景
+    m_ctx.eventBus->subscribe<BackNavigationEvent>([this](BackNavigationEvent& e) {
+        if (e.isHandled || e.isBlocked) return;
+
+        if (Scene* topScene = getCurrentScene()) {
+            if (topScene->onBackNavigation(static_cast<int>(e.phase), e.progress, e.swipeEdge)) {
+                e.isHandled = true;
+                return;
+            }
+        }
+
+        if (e.phase == BackNavigationPhase::Invoked && canPopScene()) {
+            if (popScene()) {
+                e.isHandled = true;
+            }
+        }
+    }, getID());
 }
 
 void SceneManager::unmountScene(SceneID id) {
@@ -54,6 +81,15 @@ void SceneManager::stopAndClearAllImmediate() {
         m_primarySceneId = 0;
     }
 
+    // 一併取出所有被 SuspendInMemory 暫存於返回堆疊的場景實體
+    for (auto& entry : m_sceneStack) {
+        if (entry.suspendedSlot) {
+            oldScenes.push_back(std::move(entry.suspendedSlot));
+        }
+        entry.suspendedUI.reset();
+    }
+    m_sceneStack.clear();
+
     // 先請求所有 DedicatedThread 停止並 join，確保不會在 onExit 時發生競態
     for (auto& slot : oldScenes) {
         if (slot && slot->dedicatedWorker.joinable()) {
@@ -67,6 +103,234 @@ void SceneManager::stopAndClearAllImmediate() {
             slot->scene->onExit();
         }
     }
+}
+
+void SceneManager::destroyCurrentPrimaryImmediate() {
+    std::unique_ptr<SceneSlot> removedSlot;
+    {
+        std::lock_guard<std::mutex> scenesLock(m_scenesMutex);
+        if (m_primarySceneId != 0) {
+            auto it = std::find_if(m_scenes.begin(), m_scenes.end(),
+                                   [this](const auto& s) { return s && s->id == m_primarySceneId; });
+            if (it != m_scenes.end()) {
+                removedSlot = std::move(*it);
+                m_scenes.erase(it);
+            }
+            m_primarySceneId = 0;
+        }
+    }
+
+    if (removedSlot) {
+        if (removedSlot->dedicatedWorker.joinable()) {
+            removedSlot->dedicatedWorker.request_stop();
+            removedSlot->dedicatedWorker.join();
+        }
+        if (removedSlot->scene) {
+            removedSlot->scene->onExit();
+        }
+    }
+}
+
+void SceneManager::destroySuspendedEntryImmediate(SceneStackEntry& entry) {
+    if (entry.suspendedSlot) {
+        if (entry.suspendedSlot->dedicatedWorker.joinable()) {
+            entry.suspendedSlot->dedicatedWorker.request_stop();
+            entry.suspendedSlot->dedicatedWorker.join();
+        }
+        if (entry.suspendedSlot->scene) {
+            entry.suspendedSlot->scene->onExit();
+        }
+        entry.suspendedSlot.reset();
+    }
+    if (entry.suspendedSceneId != 0) {
+        const SceneID targetId = entry.suspendedSceneId;
+        entry.suspendedSceneId = 0;
+        std::unique_ptr<SceneSlot> removedSlot;
+        {
+            std::lock_guard<std::mutex> scenesLock(m_scenesMutex);
+            auto it = std::find_if(m_scenes.begin(), m_scenes.end(),
+                                   [targetId](const auto& s) { return s && s->id == targetId; });
+            if (it != m_scenes.end()) {
+                removedSlot = std::move(*it);
+                m_scenes.erase(it);
+            }
+        }
+        if (removedSlot) {
+            if (removedSlot->dedicatedWorker.joinable()) {
+                removedSlot->dedicatedWorker.request_stop();
+                removedSlot->dedicatedWorker.join();
+            }
+            if (removedSlot->scene) {
+                removedSlot->scene->onExit();
+            }
+        }
+    }
+    entry.suspendedUI.reset();
+}
+
+std::unique_ptr<UIContainer>* SceneManager::suspendOrDestroyCurrentTopImmediate() {
+    if (m_sceneStack.empty()) {
+        destroyCurrentPrimaryImmediate();
+        return nullptr;
+    }
+
+    SceneStackEntry& top = m_sceneStack.back();
+    if (top.retention == SceneStackRetention::SuspendInMemory) {
+        SceneSlot* targetSlot = nullptr;
+        std::unique_ptr<SceneSlot> extractedSlot;
+        {
+            std::lock_guard<std::mutex> scenesLock(m_scenesMutex);
+            auto it = std::find_if(m_scenes.begin(), m_scenes.end(),
+                                   [this](const auto& s) { return s && s->id == m_primarySceneId; });
+            if (it != m_scenes.end()) {
+                if (top.keepUpdatingWhenSuspended) {
+                    targetSlot = it->get();
+                    top.suspendedSceneId = m_primarySceneId;
+                } else {
+                    extractedSlot = std::move(*it);
+                    m_scenes.erase(it);
+                    extractedSlot->active = false;
+                    targetSlot = extractedSlot.get();
+                }
+            }
+            m_primarySceneId = 0;
+        }
+        if (targetSlot && targetSlot->scene) {
+            targetSlot->scene->onSuspend();
+        }
+        if (extractedSlot) {
+            top.suspendedSlot = std::move(extractedSlot);
+        }
+        return &top.suspendedUI;
+    }
+
+    destroyCurrentPrimaryImmediate();
+    return nullptr;
+}
+
+void SceneManager::activateNewPrimaryImmediate(SceneID newId, std::string tag,
+                                               std::unique_ptr<Scene> scene,
+                                               std::unique_ptr<UIContainer>* outSuspendedUI) {
+    auto slot = std::make_unique<SceneSlot>();
+    slot->id = newId;
+    slot->tag = std::move(tag);
+    slot->scene = std::move(scene);
+    slot->execMode = SceneExecutionMode::MainThread;
+    slot->fixedTickRate = 0;
+
+    slot->scene->onEnter();
+
+    if (m_ctx.eventBus) {
+        auto ui = slot->scene->createUI();
+        if (ui || outSuspendedUI != nullptr) {
+            m_ctx.eventBus->publish(SceneUIChangedEvent{std::move(ui), outSuspendedUI});
+        }
+    }
+
+    std::lock_guard<std::mutex> scenesLock(m_scenesMutex);
+    m_primarySceneId = newId;
+    m_scenes.push_back(std::move(slot));
+}
+
+void SceneManager::restoreTopStackEntryImmediate() {
+    if (m_sceneStack.empty()) return;
+
+    SceneStackEntry& top = m_sceneStack.back();
+    if (top.suspendedSlot) {
+        auto slot = std::move(top.suspendedSlot);
+        slot->active = true;
+        const SceneID restoredId = slot->id;
+        Scene* rawScene = slot->scene.get();
+
+        {
+            std::lock_guard<std::mutex> scenesLock(m_scenesMutex);
+            m_primarySceneId = restoredId;
+            m_scenes.push_back(std::move(slot));
+        }
+
+        if (rawScene) {
+            rawScene->onResume();
+        }
+        if (m_ctx.eventBus) {
+            m_ctx.eventBus->publish(SceneUIChangedEvent{std::move(top.suspendedUI)});
+        }
+        return;
+    }
+
+    if (top.suspendedSceneId != 0) {
+        const SceneID restoredId = top.suspendedSceneId;
+        top.suspendedSceneId = 0;
+        Scene* rawScene = nullptr;
+        {
+            std::lock_guard<std::mutex> scenesLock(m_scenesMutex);
+            m_primarySceneId = restoredId;
+            for (const auto& s : m_scenes) {
+                if (s && s->id == restoredId) {
+                    rawScene = s->scene.get();
+                    break;
+                }
+            }
+        }
+        if (rawScene) {
+            rawScene->onResume();
+        }
+        if (m_ctx.eventBus) {
+            m_ctx.eventBus->publish(SceneUIChangedEvent{std::move(top.suspendedUI)});
+        }
+        return;
+    }
+
+    if (top.factory) {
+        auto rebuilt = top.factory();
+        if (rebuilt) {
+            const SceneID newId = rebuilt->getID().get();
+            activateNewPrimaryImmediate(newId, top.tag.empty() ? "PrimaryScene" : top.tag,
+                                        std::move(rebuilt), nullptr);
+        }
+    }
+}
+
+void SceneManager::unwindStackToIndexImmediate(std::size_t targetIndex) {
+    if (targetIndex >= m_sceneStack.size()) return;
+    destroyCurrentPrimaryImmediate();
+
+    while (m_sceneStack.size() > targetIndex + 1) {
+        destroySuspendedEntryImmediate(m_sceneStack.back());
+        m_sceneStack.pop_back();
+    }
+
+    restoreTopStackEntryImmediate();
+}
+
+void SceneManager::enforceMaxStackDepthImmediate() {
+    while (m_sceneStack.size() > m_maxStackDepth && m_sceneStack.size() > 2) {
+        // 保留索引 0（根場景），淘汰最舊的中間層
+        destroySuspendedEntryImmediate(m_sceneStack[1]);
+        m_sceneStack.erase(m_sceneStack.begin() + 1);
+    }
+}
+
+bool SceneManager::popScene() {
+    if (m_sceneStack.size() <= 1) {
+        return false;
+    }
+    std::lock_guard<std::mutex> lock(m_pendingMutex);
+    m_pendingOps.push_back([this]() {
+        if (m_sceneStack.size() <= 1) return;
+        destroyCurrentPrimaryImmediate();
+        destroySuspendedEntryImmediate(m_sceneStack.back());
+        m_sceneStack.pop_back();
+        restoreTopStackEntryImmediate();
+    });
+    return true;
+}
+
+bool SceneManager::canPopScene() const noexcept {
+    return m_sceneStack.size() > 1;
+}
+
+std::size_t SceneManager::getBackStackDepth() const noexcept {
+    return m_sceneStack.size();
 }
 
 void SceneManager::applyPendingOperations() {

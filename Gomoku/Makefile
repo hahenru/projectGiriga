@@ -96,17 +96,22 @@ else
     MICHELLE_CMD     = $(MICHELLE_BIN)
     MICHELLE_TARGET  = linux
 endif
-ANDROID_GLUE_DIR     = $(ANDROID_NDK_HOME)/sources/android/native_app_glue
-ANDROID_GLUE_OBJ     = $(ANDROID_OBJ_DIR)/android_native_app_glue.o
 ANDROID_LIBCPP_SO    = $(ANDROID_NDK_HOME)/toolchains/llvm/prebuilt/$(ANDROID_HOST_TAG)/sysroot/usr/lib/aarch64-linux-android/libc++_shared.so
+ANDROID_BRIDGE_JAVA  = $(ENGINE_ROOT)/platform/android/GirigaraActivity.java
+ANDROID_DIST        ?= sideload
+ifeq ($(ANDROID_DIST),play)
+    ANDROID_MANIFEST = android/AndroidManifest.play.xml
+else
+    ANDROID_MANIFEST = android/AndroidManifest.xml
+endif
 
 ANDROID_CXXFLAGS = -O2 -std=c++23 -MMD -MP -fPIC -DGOMOKU_BUILD_SHARED -DGIRIGARA_USE_SHARED \
-                   -I./include -I$(ENGINE_ROOT)/include -I"$(ANDROID_GLUE_DIR)" \
+                   -I./include -I$(ENGINE_ROOT)/include \
                    -I"$(ANDROID_SYSROOT)/include" -I"$(ANDROID_SYSROOT)/include/freetype2"
-ANDROID_LDFLAGS  = -shared -Wl,--no-undefined -u ANativeActivity_onCreate -L$(ENGINE_ANDROID_DIR) -lfanchfe -landroid -llog -lvulkan -lc++_shared
+ANDROID_LDFLAGS  = -shared -Wl,--no-undefined -L$(ENGINE_ANDROID_DIR) -lfanchfe -landroid -llog -lvulkan -lc++_shared
 
 ANDROID_GAME_SRC = $(GAME_LIB_SRC) src/GomokuAndroidMain.cpp
-ANDROID_LIB_OBJS = $(patsubst src/%.cpp, $(ANDROID_OBJ_DIR)/%.o, $(ANDROID_GAME_SRC)) $(ANDROID_GLUE_OBJ)
+ANDROID_LIB_OBJS = $(patsubst src/%.cpp, $(ANDROID_OBJ_DIR)/%.o, $(ANDROID_GAME_SRC))
 
 DEPS = $(LINUX_LIB_OBJS:.o=.d) $(LINUX_BIN_OBJS:.o=.d) $(ANDROID_LIB_OBJS:.o=.d) $(WIN_CROSS_LIB_OBJS:.o=.d) $(WIN_CROSS_BIN_OBJS:.o=.d) $(WIN_NAT_LIB_OBJS:.o=.d) $(WIN_NAT_BIN_OBJS:.o=.d)
 
@@ -238,10 +243,6 @@ $(ANDROID_LIB_TARGET): sync_engine_android $(ANDROID_LIB_OBJS)
 	$(call ANDROID_MKDIR,$(dir $@))
 	$(ANDROID_CXX) $(ANDROID_LIB_OBJS) -o $@ $(ANDROID_LDFLAGS)
 
-$(ANDROID_GLUE_OBJ): $(ANDROID_GLUE_DIR)/android_native_app_glue.c
-	$(call ANDROID_MKDIR,$(dir $@))
-	$(ANDROID_CC) -O2 -fPIC -I"$(ANDROID_GLUE_DIR)" -c $< -o $@
-
 $(ANDROID_OBJ_DIR)/%.o: src/%.cpp
 	$(call ANDROID_MKDIR,$(dir $@))
 	$(ANDROID_CXX) $(ANDROID_CXXFLAGS) -c $< -o $@
@@ -279,14 +280,14 @@ else
 	@if [ -d "$(GAME_ASSETS_DIR)" ]; then cp -r -f $(GAME_ASSETS_DIR)/. $(ANDROID_ASSETS_STAGE)/; fi
 endif
 	javac --release 11 -cp "$(ANDROID_PLATFORM)" -d $(ANDROID_JAVA_CLASSES) \
-		android/java/com/hahenru/gomoku/GomokuActivity.java
+		$(ANDROID_BRIDGE_JAVA)
 	$(ANDROID_D8) --min-api $(ANDROID_API_MIN) --lib "$(ANDROID_PLATFORM)" \
 		--output $(ANDROID_APK_STAGE) \
-		$(ANDROID_JAVA_CLASSES)/com/hahenru/gomoku/*.class
+		$(ANDROID_JAVA_CLASSES)/com/hahenru/girigara/*.class
 	$(ANDROID_AAPT2) link \
 		-o $(ANDROID_APK_UNSIGNED) \
 		-I "$(ANDROID_PLATFORM)" \
-		--manifest android/AndroidManifest.xml \
+		--manifest $(ANDROID_MANIFEST) \
 		-A $(ANDROID_ASSETS_STAGE)
 	$(MICHELLE_CMD) pack $(ANDROID_APK_UNSIGNED) $(ANDROID_APK_STAGE) $(ANDROID_APK_ALIGNED)
 	$(MICHELLE_CMD) sign-debug $(ANDROID_KEYSTORE) $(ANDROID_KEY_PASS) \

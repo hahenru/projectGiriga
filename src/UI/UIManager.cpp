@@ -114,10 +114,14 @@ void UIManager::onWindowResize(float width, float height) {
 }
 
 void UIManager::bindEvents() {
-    // A. 場景 UI 移交事件
+    // A. 場景 UI 移交事件（支援混合式堆疊 SuspendInMemory 暫存舊 UI 不銷毀）
     m_eventBus.subscribe<SceneUIChangedEvent>([this](SceneUIChangedEvent& e) {
         if (m_activeSceneUI) {
-            m_dyingSceneUI.push_back({ std::move(m_activeSceneUI), 0.0f, 0.25f });
+            if (e.outSuspendedUI != nullptr) {
+                *e.outSuspendedUI = std::move(m_activeSceneUI);
+            } else {
+                m_dyingSceneUI.push_back({ std::move(m_activeSceneUI), 0.0f, 0.25f });
+            }
         }
 
         m_activeSceneUI = std::move(e.uiTree);
@@ -164,6 +168,27 @@ void UIManager::bindEvents() {
         if (m_activeSceneUI && m_activeSceneUI->isVisible()) {
             if (m_activeSceneUI->handleMouseButton(e.button, e.action, e.mods, e.x, e.y)) {
                 e.isHandled = true;
+            }
+        }
+    }, getID());
+
+    // E. 系統返回 / 預測返回事件派發（第一關：由頂層往下 Popup -> Overlay -> ActiveSceneUI）
+    m_eventBus.subscribePriority<BackNavigationEvent>([this](BackNavigationEvent& e) {
+        const int phase = static_cast<int>(e.phase);
+        if (m_popupUI.handleBackNavigation(phase, e.progress, e.swipeEdge)) {
+            e.isHandled = true;
+            return;
+        }
+        if (m_overlayUI.handleBackNavigation(phase, e.progress, e.swipeEdge)) {
+            e.isHandled = true;
+            return;
+        }
+        if (m_activeSceneUI && m_activeSceneUI->isVisible()) {
+            if (m_activeSceneUI->handleBackNavigation(phase, e.progress, e.swipeEdge)) {
+                e.isHandled = true;
+                if (m_activeSceneUI->isBackNavigationBlocked()) {
+                    e.isBlocked = true;
+                }
             }
         }
     }, getID());

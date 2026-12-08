@@ -40,6 +40,7 @@ public:
     bool handleMouseMove(double x, double y) override;
     bool handleMouseButton(int button, int action, int mods, double x, double y) override;
     bool handleKey(int key, int scancode, int action, int mods) override;
+    bool handleBackNavigation(int phase, float progress, int swipeEdge) override;
     // ★ 取得子節點列表，供視窗縮放時遍歷校正
     const std::vector<std::unique_ptr<UIElement>>& getChildren() const { return m_children; }
     void bringToFront(UIElement* element);

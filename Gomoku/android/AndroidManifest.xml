@@ -22,23 +22,25 @@
         android:version="0x00403000"
         android:required="true" />
 
+    <!-- 側載 / 開發版專用：允許查詢 Girigara Engine Provider 並於未安裝時回退至內嵌 .so -->
+    <queries>
+        <package android:name="com.hahenru.enging.girigara.v1.official.provider" />
+    </queries>
+
     <application
         android:label="Gomoku"
         android:allowBackup="true"
         android:debuggable="true"
+        android:enableOnBackInvokedCallback="true"
         android:hasCode="true">
 
         <activity
-            android:name="com.hahenru.gomoku.GomokuActivity"
+            android:name="com.hahenru.girigara.GirigaraActivity"
             android:exported="true"
             android:launchMode="singleTask"
             android:screenOrientation="landscape"
             android:theme="@android:style/Theme.NoTitleBar.Fullscreen"
             android:configChanges="orientation|keyboardHidden|screenSize|screenLayout|smallestScreenSize">
-
-            <meta-data
-                android:name="android.app.lib_name"
-                android:value="game1" />
 
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />

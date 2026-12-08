@@ -56,6 +56,7 @@ GUI_COMMON_SRC = \
 	src/Scene/EngineScene.cpp \
 	src/Window/WindowManager.cpp \
 	src/Window/AndroidWindow.cpp \
+	src/Platform/AndroidBridge.cpp \
 	src/Renderer/VulkanTexture.cpp \
 	src/System/KeyboardSystem.cpp \
 	src/Font/FontLoader.cpp \

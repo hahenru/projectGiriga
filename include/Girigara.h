@@ -114,10 +114,29 @@ public:
     void stopIntegratedServer();
 #endif
 
-    // 場景切換與掛載
+    // 場景切換與掛載（支援返回堆疊與平級切換）
     template <typename T, typename... Args>
     void switchScene(Args&&... args) {
         m_sceneManager->switchScene<T>(std::forward<Args>(args)...);
+    }
+
+    template <typename T, typename... Args>
+    void pushScene(SceneStackRetention retention, bool keepUpdatingWhenSuspended, Args&&... args) {
+        m_sceneManager->pushScene<T>(retention, keepUpdatingWhenSuspended, std::forward<Args>(args)...);
+    }
+
+    template <typename T, typename... Args>
+    void pushScene(Args&&... args) {
+        m_sceneManager->pushScene<T>(std::forward<Args>(args)...);
+    }
+
+    template <typename T, typename... Args>
+    void replaceTopScene(Args&&... args) {
+        m_sceneManager->replaceTopScene<T>(std::forward<Args>(args)...);
+    }
+
+    bool popScene() {
+        return m_sceneManager->popScene();
     }
 
     // 核心子系統存取（給各個 main 進入點或測試程式直接呼叫）

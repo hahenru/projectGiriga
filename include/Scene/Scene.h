@@ -42,6 +42,14 @@ public:
 
     virtual void onEnter() {}
     virtual void onExit() {}
+    virtual void onSuspend() {}
+    virtual void onResume() {}
+
+    // 系統返回 / 預測返回場景攔截（僅由 SceneManager 派發給堆疊最頂層場景；回傳 true 表示已消化或禁止返回）
+    virtual bool onBackNavigation(int phase, float progress, int swipeEdge) {
+        (void)phase; (void)progress; (void)swipeEdge;
+        return false;
+    }
 
     // 接收完整的局部時鐘上下文（自動推進所有 EchoSpirit 與局部時間群組）
     virtual void update(const SceneClock& clock) {

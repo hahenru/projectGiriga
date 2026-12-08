@@ -93,13 +93,15 @@ public:
     int height;
 };
 
-// 當前場景 UI 樹變更事件（所有權直接移交）
+// 當前場景 UI 樹變更事件（所有權直接移交；若 outSuspendedUI 非空，舊 UI 將暫存而不淡出銷毀）
 class SceneUIChangedEvent : public Event {
 public:
-    explicit SceneUIChangedEvent(std::unique_ptr<UIContainer> newUI)
-        : uiTree(std::move(newUI)) {}
+    explicit SceneUIChangedEvent(std::unique_ptr<UIContainer> newUI,
+                                 std::unique_ptr<UIContainer>* outSuspendedUI = nullptr)
+        : uiTree(std::move(newUI)), outSuspendedUI(outSuspendedUI) {}
 
     std::unique_ptr<UIContainer> uiTree;
+    std::unique_ptr<UIContainer>* outSuspendedUI = nullptr;
 };
 
 class MouseScrolledEvent : public Event {
@@ -187,5 +189,39 @@ public:
 
     uint64_t tickIndex = 0;
     float deltaSeconds = 1.0f;
+};
+
+// Android 13~16 預測返回 / 系統返回階段
+enum class BackNavigationPhase : int {
+    Started    = 0,
+    Progressed = 1,
+    Cancelled  = 2,
+    Invoked    = 3
+};
+
+// 場景堆疊最底層之返回退出策略
+enum class BackRootPolicy : int {
+    Ignore            = 0, // 完全忽略返回事件
+    DoubleTap2sToExit = 1, // 兩秒內連續返回兩次才退出
+    MoveToBackground  = 2, // 返回直接退至背景但不關閉軟體
+    CloseApp          = 3  // 返回直接關閉軟體
+};
+
+// 系統返回 / 預測返回事件（派發順序：UIManager 優先 -> SceneManager 頂層場景與堆疊 -> 最底層策略）
+class BackNavigationEvent : public Event {
+public:
+    BackNavigationEvent(BackNavigationPhase phase = BackNavigationPhase::Invoked,
+                        float progress = 1.0f,
+                        int swipeEdge = 0,
+                        float touchX = 0.0f,
+                        float touchY = 0.0f)
+        : phase(phase), progress(progress), swipeEdge(swipeEdge), touchX(touchX), touchY(touchY) {}
+
+    BackNavigationPhase phase = BackNavigationPhase::Invoked;
+    float progress = 1.0f;
+    int swipeEdge = 0;
+    float touchX = 0.0f;
+    float touchY = 0.0f;
+    mutable bool isBlocked = false;
 };
 #endif // GIRIGARA_EVENT_EVENT_H

@@ -35,6 +35,15 @@ public:
         return false;
     }
 
+    // 系統返回 / 預測返回攔截介面（回傳 true 表示已消化或封鎖）
+    virtual bool handleBackNavigation(int phase, float progress, int swipeEdge) {
+        (void)phase; (void)progress; (void)swipeEdge;
+        return m_visible && m_blockBackNavigation;
+    }
+
+    void setBlockBackNavigation(bool blocked) noexcept { m_blockBackNavigation = blocked; }
+    bool isBackNavigationBlocked() const noexcept { return m_blockBackNavigation; }
+
     virtual void update(float dt);
 
     virtual void setVisible(bool visible);
@@ -112,6 +121,7 @@ protected:
 
     bool m_visible = true;
     bool m_isFocused = false;
+    bool m_blockBackNavigation = false;
 };
 
 #endif // GIRIGARA_UI_UI_ELEMENT_H

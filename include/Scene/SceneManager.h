@@ -9,6 +9,9 @@
 #include <mutex>
 #include <thread>
 #include <cstdint>
+#include <tuple>
+#include <typeindex>
+#include <type_traits>
 
 #include <Core/Export.h>
 #include <Core/Identifiable.h>
@@ -30,6 +33,23 @@ struct SceneSlot {
 
     // 若 execMode == DedicatedThread，則由專屬背景執行緒獨立推進時鐘
     std::jthread dedicatedWorker;
+};
+
+enum class SceneStackRetention {
+    RebuildOnPop,     // 預設：切走時銷毀實體，僅保留 factory 供 popScene() 時重建
+    SuspendInMemory   // 狀態敏感：切走時保留實體與 UIContainer，popScene() 時原樣喚醒
+};
+
+struct SceneStackEntry {
+    std::type_index typeIndex = std::type_index(typeid(void));
+    std::string tag;
+    SceneStackRetention retention = SceneStackRetention::RebuildOnPop;
+    bool keepUpdatingWhenSuspended = false;
+
+    std::function<std::unique_ptr<Scene>()> factory;
+    std::unique_ptr<SceneSlot> suspendedSlot;
+    SceneID suspendedSceneId = 0; // 若 keepUpdatingWhenSuspended == true，保留於 m_scenes 中繼續步進
+    std::unique_ptr<UIContainer> suspendedUI;
 };
 
 class GIRIGARA_API SceneManager : public Identifiable {
@@ -89,50 +109,140 @@ public:
     // 執行緒安全網路路由：將封包投遞至目標場景的收件匣
     bool routeNetMessage(SceneID targetSceneId, SceneNetMessage msg) const;
 
-    // ★ 向下相容單一主場景切換（自動清空舊場景並設為 primaryScene）
+    // ★ 向下相容單一主場景切換（自動清空舊場景與返回堆疊，並設為新的根場景）
     template<typename T, typename... Args>
     void switchScene(Args&&... args) {
+        auto factory = makeSceneFactory<T>(args...);
         auto scenePtr = std::make_unique<T>(m_ctx, *this, std::forward<Args>(args)...);
         SceneID newId = scenePtr->getID().get();
 
         std::lock_guard<std::mutex> lock(m_pendingMutex);
-        m_pendingOps.push_back([this, newId, s = std::move(scenePtr)]() mutable {
+        m_pendingOps.push_back([this, newId, typeIdx = std::type_index(typeid(T)),
+                                factory = std::move(factory), s = std::move(scenePtr)]() mutable {
             stopAndClearAllImmediate();
 
-            auto slot = std::make_unique<SceneSlot>();
-            slot->id = newId;
-            slot->tag = "PrimaryScene";
-            slot->scene = std::move(s);
-            slot->execMode = SceneExecutionMode::MainThread;
-            slot->fixedTickRate = 0; // 跟隨主迴圈 dt
+            SceneStackEntry entry;
+            entry.typeIndex = typeIdx;
+            entry.tag = "PrimaryScene";
+            entry.retention = SceneStackRetention::RebuildOnPop;
+            entry.factory = std::move(factory);
+            m_sceneStack.push_back(std::move(entry));
 
-            slot->scene->onEnter();
+            activateNewPrimaryImmediate(newId, "PrimaryScene", std::move(s), nullptr);
+        });
+    }
 
-            // 移交新場景的 UI 樹所有權（僅在有 UI 時發布，避免空指針蓋掉預設容器）
-            if (m_ctx.eventBus) {
-                if (auto ui = slot->scene->createUI()) {
-                    m_ctx.eventBus->publish(SceneUIChangedEvent{std::move(ui)});
+    // ★ 壓入下一級場景至返回堆疊（支援 RebuildOnPop / SuspendInMemory 混合模式與 ClearTop 防循環溢出）
+    template<typename T, typename... Args>
+    void pushScene(SceneStackRetention retention, bool keepUpdatingWhenSuspended, Args&&... args) {
+        auto factory = makeSceneFactory<T>(args...);
+        auto scenePtr = std::make_unique<T>(m_ctx, *this, std::forward<Args>(args)...);
+        SceneID newId = scenePtr->getID().get();
+
+        std::lock_guard<std::mutex> lock(m_pendingMutex);
+        m_pendingOps.push_back([this, newId, typeIdx = std::type_index(typeid(T)),
+                                retention, keepUpdatingWhenSuspended,
+                                factory = std::move(factory), s = std::move(scenePtr)]() mutable {
+            // ClearTop 防循環溢出：若堆疊下層已存在同型別場景，直接回捲至該層
+            for (std::size_t i = 0; i + 1 < m_sceneStack.size(); ++i) {
+                if (m_sceneStack[i].typeIndex == typeIdx) {
+                    unwindStackToIndexImmediate(i);
+                    return;
                 }
             }
 
-            std::lock_guard<std::mutex> scenesLock(m_scenesMutex);
-            m_primarySceneId = newId;
-            m_scenes.push_back(std::move(slot));
+            std::unique_ptr<UIContainer>* suspendUiTarget = suspendOrDestroyCurrentTopImmediate();
+
+            SceneStackEntry entry;
+            entry.typeIndex = typeIdx;
+            entry.tag = "PrimaryScene";
+            entry.retention = retention;
+            entry.keepUpdatingWhenSuspended = keepUpdatingWhenSuspended;
+            entry.factory = std::move(factory);
+            m_sceneStack.push_back(std::move(entry));
+
+            enforceMaxStackDepthImmediate();
+            activateNewPrimaryImmediate(newId, "PrimaryScene", std::move(s), suspendUiTarget);
         });
     }
+
+    template<typename T, typename... Args>
+    void pushScene(Args&&... args) {
+        pushScene<T>(SceneStackRetention::RebuildOnPop, false, std::forward<Args>(args)...);
+    }
+
+    // ★ 平級切換：原地替換堆疊頂端場景，不驚動上一級場景
+    template<typename T, typename... Args>
+    void replaceTopScene(Args&&... args) {
+        auto factory = makeSceneFactory<T>(args...);
+        auto scenePtr = std::make_unique<T>(m_ctx, *this, std::forward<Args>(args)...);
+        SceneID newId = scenePtr->getID().get();
+
+        std::lock_guard<std::mutex> lock(m_pendingMutex);
+        m_pendingOps.push_back([this, newId, typeIdx = std::type_index(typeid(T)),
+                                factory = std::move(factory), s = std::move(scenePtr)]() mutable {
+            destroyCurrentPrimaryImmediate();
+            if (!m_sceneStack.empty()) {
+                destroySuspendedEntryImmediate(m_sceneStack.back());
+                m_sceneStack.pop_back();
+            }
+
+            SceneStackEntry entry;
+            entry.typeIndex = typeIdx;
+            entry.tag = "PrimaryScene";
+            entry.retention = SceneStackRetention::RebuildOnPop;
+            entry.factory = std::move(factory);
+            m_sceneStack.push_back(std::move(entry));
+
+            activateNewPrimaryImmediate(newId, "PrimaryScene", std::move(s), nullptr);
+        });
+    }
+
+    // ★ 退回返回堆疊上一級場景
+    bool popScene();
+    bool canPopScene() const noexcept;
+    std::size_t getBackStackDepth() const noexcept;
+    void setMaxStackDepth(std::size_t maxDepth) noexcept { m_maxStackDepth = maxDepth < 2 ? 2 : maxDepth; }
 
     Scene* getCurrentScene() const;
 
 private:
+    template<typename T, typename... Args>
+    std::function<std::unique_ptr<Scene>()> makeSceneFactory(const Args&... args) {
+        if constexpr ((std::is_copy_constructible_v<std::decay_t<Args>> && ...)) {
+            auto argTuple = std::make_tuple(args...);
+            return [this, argTuple = std::move(argTuple)]() -> std::unique_ptr<Scene> {
+                return std::apply([this](const auto&... captured) {
+                    return std::make_unique<T>(m_ctx, *this, captured...);
+                }, argTuple);
+            };
+        } else {
+            return {};
+        }
+    }
+
+    void bindBackNavigationEvent();
     void stepSlot(SceneSlot& slot, float rawDt);
     void startDedicatedLoop(SceneSlot& slot);
     void stopAndClearAllImmediate();
+    void destroyCurrentPrimaryImmediate();
+    void destroySuspendedEntryImmediate(SceneStackEntry& entry);
+    std::unique_ptr<UIContainer>* suspendOrDestroyCurrentTopImmediate();
+    void activateNewPrimaryImmediate(SceneID newId, std::string tag, std::unique_ptr<Scene> scene,
+                                     std::unique_ptr<UIContainer>* outSuspendedUI);
+    void restoreTopStackEntryImmediate();
+    void unwindStackToIndexImmediate(std::size_t targetIndex);
+    void enforceMaxStackDepthImmediate();
 
     CoreContext& m_ctx;
 
     mutable std::mutex m_scenesMutex;
     std::vector<std::unique_ptr<SceneSlot>> m_scenes;
     SceneID m_primarySceneId = 0;
+
+    // 混合式場景返回堆疊（僅於主執行緒安全點 applyPendingOperations 修改）
+    std::vector<SceneStackEntry> m_sceneStack;
+    std::size_t m_maxStackDepth = 16;
 
     std::mutex m_pendingMutex;
     std::vector<MoveOnlyTask> m_pendingOps;

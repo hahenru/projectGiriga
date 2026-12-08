@@ -92,14 +92,15 @@ else
 	@cp -f $(ANDROID_LIBCPP_SO) $(ANDROID_PROVIDER_STAGE)/lib/$(ANDROID_ABI)/
 endif
 	javac --release 11 -cp "$(ANDROID_PLATFORM)" -d $(ANDROID_PROVIDER_JAVA_CLASSES) \
-		$(PROVIDER_DIR)/android/java/com/hahenru/enging/girigara/v1/official/provider/ProviderActivity.java
+		platform/android/GirigaraActivity.java
 	$(ANDROID_D8) --min-api $(ANDROID_API_MIN) --lib "$(ANDROID_PLATFORM)" \
 		--output $(ANDROID_PROVIDER_STAGE) \
-		$(ANDROID_PROVIDER_JAVA_CLASSES)/com/hahenru/enging/girigara/v1/official/provider/*.class
+		$(ANDROID_PROVIDER_JAVA_CLASSES)/com/hahenru/girigara/*.class
 	$(ANDROID_AAPT2) link \
 		-o $(ANDROID_PROVIDER_APK_UNSIGNED) \
 		-I "$(ANDROID_PLATFORM)" \
-		--manifest $(PROVIDER_DIR)/android/AndroidManifest.xml
+		--manifest $(PROVIDER_DIR)/android/AndroidManifest.xml \
+		-A $(PROVIDER_DIR)/assets
 	$(MICHELLE_CMD) pack $(ANDROID_PROVIDER_APK_UNSIGNED) $(ANDROID_PROVIDER_STAGE) $(ANDROID_PROVIDER_APK_ALIGNED)
 	$(MICHELLE_CMD) sign-debug $(ANDROID_PROVIDER_KEYSTORE) $(ANDROID_PROVIDER_KEY_PASS) \
 		$(ANDROID_PROVIDER_APK_ALIGNED) $(ANDROID_PROVIDER_APK_SIGNED) $(ANDROID_PROVIDER_LINEAGE)
