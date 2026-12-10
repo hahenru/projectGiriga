@@ -21,6 +21,7 @@ namespace GomokuLan {
         constexpr uint16_t CastUndoVote      = NetProtocol::MsgType::GameCustomBase + 9;
         constexpr uint16_t CastSurrenderVote = NetProtocol::MsgType::GameCustomBase + 10;
         constexpr uint16_t CastLockInVote    = NetProtocol::MsgType::GameCustomBase + 11;
+        constexpr uint16_t MatchSceneLoaded  = NetProtocol::MsgType::GameCustomBase + 12;
         constexpr uint16_t HeartbeatPing     = NetProtocol::MsgType::Heartbeat;
     }
 
@@ -51,6 +52,13 @@ namespace GomokuLan {
         EnteringCountdown = 4,
         InMatch           = 5,
         MatchEnded        = 6
+    };
+
+    // 總統套房開局同步階段：等待全體玩家回報場景載入完成 -> 5 秒倒數 -> 正式開始遊戲循環
+    enum class MatchStartStage : uint8_t {
+        WaitingPlayers = 0,
+        Countdown      = 1,
+        Playing        = 2
     };
 
     // 輕量 Little-Endian 二進位寫入器

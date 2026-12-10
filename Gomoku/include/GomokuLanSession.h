@@ -65,6 +65,12 @@ struct LanMatchSnapshotView {
     int myTeamSurrenderVotes = 0;
     GomokuLan::AssignedRole myRole = GomokuLan::AssignedRole::Spectator;
     std::string endReason;
+
+    // 總統套房開局同步狀態（等待全體載入 -> 5 秒倒數 -> 正式對局）
+    GomokuLan::MatchStartStage startStage = GomokuLan::MatchStartStage::Playing;
+    float startCountdownSec = 0.0f;
+    int loadedPlayerCount = 0;
+    int totalConnectedCount = 0;
 };
 
 class GOMOKU_API GomokuLanSession : public Identifiable {
@@ -110,6 +116,7 @@ public:
     void toggleMyReady();
 
     // 總統套房對戰操作
+    void notifyMatchSceneLoaded();
     void castMoveVote(int row, int col);
     void castLockInVote();
     void castUndoVote();
@@ -147,6 +154,7 @@ private:
         bool isHost = false;
         bool connected = true;
         bool ready = false;
+        bool matchSceneLoaded = false;
         GomokuLan::TeamChoice choice = GomokuLan::TeamChoice::Spectator;
         GomokuLan::AssignedRole assignedRole = GomokuLan::AssignedRole::Spectator;
         double lastHeartbeatTime = 0.0;
@@ -175,6 +183,7 @@ private:
     bool hostHasValidMatchup() const noexcept;
     void hostFinalizeTeamAssignments();
     void hostStartPresidentialMatch();
+    void hostCheckAllMatchScenesLoaded();
     void hostResolveVoteRound();
     void hostCheckEarlyLockIn();
     void hostApplyPlacedStone(int row, int col, StoneColor turn);
@@ -257,6 +266,8 @@ private:
     int m_whiteUndoCount = 0;
     std::string m_hostEndReason;
     float m_snapshotSyncAccum = 0.0f;
+    GomokuLan::MatchStartStage m_matchStartStage = GomokuLan::MatchStartStage::Playing;
+    float m_matchStartCountdownSec = 0.0f;
 
     // 檢視層資料（Host 與 Client 共用給 UI 顯示）
     std::vector<LanParticipantView> m_participants;

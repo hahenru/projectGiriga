@@ -2,6 +2,7 @@
 #define GIRIGARA_EVENT_EVENT_H
 
 #include <UI/UIContainer.h>
+#include <Scene/SceneTransition.h>
 
 #include <memory>
 #include <string>
@@ -94,14 +95,57 @@ public:
 };
 
 // 當前場景 UI 樹變更事件（所有權直接移交；若 outSuspendedUI 非空，舊 UI 將暫存而不淡出銷毀）
+// 若 silentDisposeOld 為 true，舊 UI 仍留存 0.25s 防 UAF 但不再渲染（用於轉場完全遮蔽後的切換）
 class SceneUIChangedEvent : public Event {
 public:
     explicit SceneUIChangedEvent(std::unique_ptr<UIContainer> newUI,
-                                 std::unique_ptr<UIContainer>* outSuspendedUI = nullptr)
-        : uiTree(std::move(newUI)), outSuspendedUI(outSuspendedUI) {}
+                                 std::unique_ptr<UIContainer>* outSuspendedUI = nullptr,
+                                 bool silentDisposeOld = false)
+        : uiTree(std::move(newUI)),
+          outSuspendedUI(outSuspendedUI),
+          silentDisposeOld(silentDisposeOld) {}
 
     std::unique_ptr<UIContainer> uiTree;
     std::unique_ptr<UIContainer>* outSuspendedUI = nullptr;
+    bool silentDisposeOld = false;
+};
+
+// 轉場狀態與畫面進度廣播事件（由 SceneManager 推送給 UIManager 與 Girigara 主迴圈）
+class SceneTransitionStateEvent : public Event {
+public:
+    SceneTransitionStateEvent(bool active,
+                              TransitionPhase phase,
+                              float progress,
+                              float loadProgress,
+                              std::string rendererKey = {},
+                              std::string interstitialKey = {},
+                              bool showInterstitial = false)
+        : active(active),
+          phase(phase),
+          progress(progress),
+          loadProgress(loadProgress),
+          rendererKey(std::move(rendererKey)),
+          interstitialKey(std::move(interstitialKey)),
+          showInterstitial(showInterstitial) {}
+
+    bool active = false;
+    TransitionPhase phase = TransitionPhase::None;
+    float progress = 0.0f;
+    float loadProgress = 1.0f;
+    std::string rendererKey;
+    std::string interstitialKey;
+    bool showInterstitial = false;
+};
+
+// 預載過場場景 UI 掛載/歸還事件（僅作用於 UIManager 第 3 層轉場層，絕不觸碰場景堆疊）
+class InterstitialUIChangedEvent : public Event {
+public:
+    explicit InterstitialUIChangedEvent(std::unique_ptr<UIContainer> ui,
+                                        std::unique_ptr<UIContainer>* outReturnUI = nullptr)
+        : uiTree(std::move(ui)), outReturnUI(outReturnUI) {}
+
+    std::unique_ptr<UIContainer> uiTree;
+    std::unique_ptr<UIContainer>* outReturnUI = nullptr;
 };
 
 class MouseScrolledEvent : public Event {

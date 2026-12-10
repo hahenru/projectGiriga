@@ -8,10 +8,12 @@
 #include <memory>
 
 class UIToggleSwitch;
+class UIElement;
 
 enum class GomokuReturnTarget {
     Menu,
-    Board
+    Board,
+    Presidential
 };
 
 class GOMOKU_API GomokuSettingsScene : public Scene {
@@ -25,6 +27,7 @@ public:
 
     void onEnter() override;
     void onExit() override;
+    bool onBackNavigation(int phase, float progress, int swipeEdge) override;
     std::unique_ptr<UIContainer> createUI() override;
 
 private:
@@ -36,6 +39,7 @@ private:
     std::shared_ptr<GomokuRules> m_savedRules;
     std::shared_ptr<bool> m_alive;
     UIToggleSwitch* m_keepScreenSwitch = nullptr;
+    UIElement* m_creditsOverlay = nullptr;
 };
 
 #endif // GOMOKU_SETTINGS_SCENE_H

@@ -75,6 +75,7 @@ GUI_COMMON_SRC = \
 	src/UI/UICheckbox.cpp \
 	src/UI/UIToggleSwitch.cpp \
 	src/UI/UIText.cpp \
+	src/UI/UIInputField.cpp \
 	src/UI/UIWindow.cpp \
 	src/UI/UIHorizontalLayout.cpp \
 	src/UI/UIVerticalLayout.cpp \

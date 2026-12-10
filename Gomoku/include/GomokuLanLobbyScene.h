@@ -35,6 +35,7 @@ private:
     std::shared_ptr<bool> m_alive;
     uint64_t m_lastSyncedRevision = 0;
     bool m_switchedToMatch = false;
+    bool m_inCountdownContinuousLoop = false;
 
     // 連線前元件
     UIContainer* m_connectGroup = nullptr;

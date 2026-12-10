@@ -1,6 +1,7 @@
 #ifndef GIRIGARA_UI_UI_INPUT_FIELD_H
 #define GIRIGARA_UI_UI_INPUT_FIELD_H
 
+#include <Core/Export.h>
 #include <UI/UIContainer.h>
 #include <UI/UIText.h>
 #include <Event/EventBus.h>
@@ -20,14 +21,9 @@ public:
         bool numericOnly,
         std::function<void(const std::string&)> onCommit)>;
 
-    static PlatformInputHandler& platformInputHandler() {
-        static PlatformInputHandler handler;
-        return handler;
-    }
-
-    static void setPlatformInputHandler(PlatformInputHandler handler) {
-        platformInputHandler() = std::move(handler);
-    }
+    // 跨動態庫（libfanchfe.so / fanchfe.dll <-> 遊戲庫）單一匯出實例，實作位於 src/UI/UIInputField.cpp
+    GIRIGARA_API static PlatformInputHandler& platformInputHandler();
+    GIRIGARA_API static void setPlatformInputHandler(PlatformInputHandler handler);
 
 	UIInputField(float x, float y, float width, float height,
 				 IResourceManager& resources, EventBus& eventBus, unsigned int fontSize = 18,

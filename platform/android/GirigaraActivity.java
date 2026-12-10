@@ -40,6 +40,7 @@ import android.view.View;
 import android.view.WindowInsets;
 import android.view.WindowInsetsController;
 import android.view.WindowManager;
+import android.view.inputmethod.InputMethodManager;
 import android.widget.Button;
 import android.widget.EditText;
 import android.widget.LinearLayout;
@@ -945,8 +946,25 @@ public class GirigaraActivity extends Activity
                     dialog.getWindow().setSoftInputMode(
                             WindowManager.LayoutParams.SOFT_INPUT_STATE_ALWAYS_VISIBLE);
                 }
+                dialog.setOnDismissListener(new DialogInterface.OnDismissListener() {
+                    @Override
+                    public void onDismiss(DialogInterface d) {
+                        if (mImmersiveEnabled) {
+                            enterImmersiveMode();
+                        }
+                    }
+                });
                 dialog.show();
-                edit.requestFocus();
+                edit.post(new Runnable() {
+                    @Override
+                    public void run() {
+                        edit.requestFocus();
+                        InputMethodManager imm = (InputMethodManager) getSystemService(Context.INPUT_METHOD_SERVICE);
+                        if (imm != null) {
+                            imm.showSoftInput(edit, InputMethodManager.SHOW_IMPLICIT);
+                        }
+                    }
+                });
             }
         });
     }

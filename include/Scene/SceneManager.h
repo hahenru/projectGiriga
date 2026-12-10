@@ -12,12 +12,15 @@
 #include <tuple>
 #include <typeindex>
 #include <type_traits>
+#include <optional>
+#include <atomic>
 
 #include <Core/Export.h>
 #include <Core/Identifiable.h>
 #include <Core/MoveOnlyTask.h>
 #include <Core/CoreContext.h>
 #include <Scene/Scene.h>
+#include <Scene/SceneTransition.h>
 #include <Event/EventBus.h>
 
 using SceneID = uint64_t;
@@ -54,7 +57,8 @@ struct SceneStackEntry {
 
 class GIRIGARA_API SceneManager : public Identifiable {
 public:
-    explicit SceneManager(CoreContext& ctx);
+    explicit SceneManager(CoreContext& ctx,
+                          SceneBackStackPolicy backStackPolicy = SceneBackStackPolicy::RebuildOnPop);
     ~SceneManager() override;
 
     SceneManager(const SceneManager&) = delete;
@@ -63,6 +67,40 @@ public:
     // 推進所有非 DedicatedThread 的場景（MainThread 與 ThreadPoolTask 並行計算）
     void update(float rawDt);
     void applyPendingOperations();
+
+    // ★ 返回堆疊策略設定（無頭伺服器與純遊戲可設為 Disabled，UI 導覽類軟體可啟用）
+    void setBackStackPolicy(SceneBackStackPolicy policy);
+    SceneBackStackPolicy getBackStackPolicy() const noexcept { return m_backStackPolicy; }
+
+    // ★ 轉場設定與查詢 API
+    void setDefaultTransition(const SceneTransitionConfig& config) { m_defaultTransition = config; }
+    const SceneTransitionConfig& getDefaultTransition() const noexcept { return m_defaultTransition; }
+    void setTransitionsEnabled(bool enabled) noexcept { m_defaultTransition.enabled = enabled; }
+    bool isTransitionsEnabled() const noexcept { return m_defaultTransition.enabled; }
+
+    bool isTransitioning() const noexcept {
+        return m_isTransitioningAtomic.load(std::memory_order_acquire);
+    }
+    TransitionPhase getTransitionPhase() const noexcept { return m_activeTransition.phase; }
+    float getTransitionLoadProgress() const noexcept;
+
+    // 多資源背景載入同步：背景任務持有此 RAII 票券，全部釋放後才允許離開過場停留階段
+    TransitionLoadToken acquireTransitionLoadToken();
+
+    // ★ 提前預載入過場場景（獨立於返回堆疊之外，絕不進入 m_sceneStack）
+    template<typename T, typename... Args>
+    void preloadInterstitialScene(const std::string& key, Args&&... args) {
+        auto creator = makeOneShotSceneCreator<T>(std::forward<Args>(args)...);
+        std::lock_guard<std::mutex> lock(m_pendingMutex);
+        m_pendingOps.push_back([this, key, creator = std::move(creator)]() mutable {
+            auto scene = creator();
+            if (!scene) return;
+            scene->setName(key);
+            registerPreloadedInterstitialImmediate(key, std::move(scene));
+        });
+    }
+
+    void unloadInterstitialScene(const std::string& key);
 
     // ★ 多場景並行掛載 API（MMORPG 多地圖 / 客戶端多視角同構核心）
     template<typename T, typename... Args>
@@ -112,37 +150,80 @@ public:
     // ★ 向下相容單一主場景切換（自動清空舊場景與返回堆疊，並設為新的根場景）
     template<typename T, typename... Args>
     void switchScene(Args&&... args) {
-        auto factory = makeSceneFactory<T>(args...);
-        auto scenePtr = std::make_unique<T>(m_ctx, *this, std::forward<Args>(args)...);
-        SceneID newId = scenePtr->getID().get();
+        switchSceneWithTransition<T>(m_defaultTransition, std::forward<Args>(args)...);
+    }
 
-        std::lock_guard<std::mutex> lock(m_pendingMutex);
-        m_pendingOps.push_back([this, newId, typeIdx = std::type_index(typeid(T)),
-                                factory = std::move(factory), s = std::move(scenePtr)]() mutable {
+    template<typename T, typename... Args>
+    void switchSceneWithTransition(const SceneTransitionConfig& transitionCfg, Args&&... args) {
+        auto factory = makeSceneFactory<T>(args...);
+        auto creator = makeOneShotSceneCreator<T>(std::forward<Args>(args)...);
+        const auto typeIdx = std::type_index(typeid(T));
+
+        MoveOnlyTask commitAction = [this, typeIdx,
+                                     factory = std::move(factory),
+                                     creator = std::move(creator)]() mutable {
+            auto scenePtr = creator();
+            if (!scenePtr) return;
+            const SceneID newId = scenePtr->getID().get();
+
             stopAndClearAllImmediate();
 
-            SceneStackEntry entry;
-            entry.typeIndex = typeIdx;
-            entry.tag = "PrimaryScene";
-            entry.retention = SceneStackRetention::RebuildOnPop;
-            entry.factory = std::move(factory);
-            m_sceneStack.push_back(std::move(entry));
+            if (m_backStackPolicy != SceneBackStackPolicy::Disabled) {
+                SceneStackEntry entry;
+                entry.typeIndex = typeIdx;
+                entry.tag = "PrimaryScene";
+                entry.retention = (m_backStackPolicy == SceneBackStackPolicy::SuspendInMemory)
+                                      ? SceneStackRetention::SuspendInMemory
+                                      : SceneStackRetention::RebuildOnPop;
+                entry.factory = std::move(factory);
+                m_sceneStack.push_back(std::move(entry));
+            }
 
-            activateNewPrimaryImmediate(newId, "PrimaryScene", std::move(s), nullptr);
-        });
+            activateNewPrimaryImmediate(newId, "PrimaryScene", std::move(scenePtr), nullptr);
+        };
+
+        enqueueTransitionOrCommit(transitionCfg, std::move(commitAction));
     }
 
     // ★ 壓入下一級場景至返回堆疊（支援 RebuildOnPop / SuspendInMemory 混合模式與 ClearTop 防循環溢出）
     template<typename T, typename... Args>
     void pushScene(SceneStackRetention retention, bool keepUpdatingWhenSuspended, Args&&... args) {
-        auto factory = makeSceneFactory<T>(args...);
-        auto scenePtr = std::make_unique<T>(m_ctx, *this, std::forward<Args>(args)...);
-        SceneID newId = scenePtr->getID().get();
+        pushSceneWithTransition<T>(m_defaultTransition, retention, keepUpdatingWhenSuspended,
+                                   std::forward<Args>(args)...);
+    }
 
-        std::lock_guard<std::mutex> lock(m_pendingMutex);
-        m_pendingOps.push_back([this, newId, typeIdx = std::type_index(typeid(T)),
-                                retention, keepUpdatingWhenSuspended,
-                                factory = std::move(factory), s = std::move(scenePtr)]() mutable {
+    template<typename T, typename... Args>
+    void pushScene(Args&&... args) {
+        const SceneStackRetention defaultRetention =
+            (m_backStackPolicy == SceneBackStackPolicy::SuspendInMemory)
+                ? SceneStackRetention::SuspendInMemory
+                : SceneStackRetention::RebuildOnPop;
+        pushSceneWithTransition<T>(m_defaultTransition, defaultRetention, false,
+                                   std::forward<Args>(args)...);
+    }
+
+    template<typename T, typename... Args>
+    void pushSceneWithTransition(const SceneTransitionConfig& transitionCfg,
+                                 SceneStackRetention retention,
+                                 bool keepUpdatingWhenSuspended,
+                                 Args&&... args) {
+        auto factory = makeSceneFactory<T>(args...);
+        auto creator = makeOneShotSceneCreator<T>(std::forward<Args>(args)...);
+        const auto typeIdx = std::type_index(typeid(T));
+
+        MoveOnlyTask commitAction = [this, typeIdx, retention, keepUpdatingWhenSuspended,
+                                     factory = std::move(factory),
+                                     creator = std::move(creator)]() mutable {
+            // 若返回堆疊已停用（例如無頭伺服器或純遊戲直切模式），退化為原地替換主場景
+            if (m_backStackPolicy == SceneBackStackPolicy::Disabled) {
+                auto scenePtr = creator();
+                if (!scenePtr) return;
+                const SceneID newId = scenePtr->getID().get();
+                destroyCurrentPrimaryImmediate();
+                activateNewPrimaryImmediate(newId, "PrimaryScene", std::move(scenePtr), nullptr);
+                return;
+            }
+
             // ClearTop 防循環溢出：若堆疊下層已存在同型別場景，直接回捲至該層
             for (std::size_t i = 0; i + 1 < m_sceneStack.size(); ++i) {
                 if (m_sceneStack[i].typeIndex == typeIdx) {
@@ -151,55 +232,95 @@ public:
                 }
             }
 
-            std::unique_ptr<UIContainer>* suspendUiTarget = suspendOrDestroyCurrentTopImmediate();
+            auto scenePtr = creator();
+            if (!scenePtr) return;
+            const SceneID newId = scenePtr->getID().get();
+
+            // 將本次 push 指定的保留策略套用於即將被壓入下層的目前頂端場景
+            if (!m_sceneStack.empty()) {
+                m_sceneStack.back().retention = retention;
+                m_sceneStack.back().keepUpdatingWhenSuspended = keepUpdatingWhenSuspended;
+            }
+
+            const bool shouldSuspendUI = suspendOrDestroyCurrentTopImmediate();
 
             SceneStackEntry entry;
             entry.typeIndex = typeIdx;
             entry.tag = "PrimaryScene";
-            entry.retention = retention;
-            entry.keepUpdatingWhenSuspended = keepUpdatingWhenSuspended;
+            entry.retention = (m_backStackPolicy == SceneBackStackPolicy::SuspendInMemory)
+                                  ? SceneStackRetention::SuspendInMemory
+                                  : SceneStackRetention::RebuildOnPop;
+            entry.keepUpdatingWhenSuspended = false;
             entry.factory = std::move(factory);
             m_sceneStack.push_back(std::move(entry));
 
             enforceMaxStackDepthImmediate();
-            activateNewPrimaryImmediate(newId, "PrimaryScene", std::move(s), suspendUiTarget);
-        });
+            // 必須在 push_back 與 enforceMaxStackDepthImmediate 之後才取得指標，避免 vector 擴容/搬移造成懸空指標
+            std::unique_ptr<UIContainer>* suspendUiTarget =
+                (shouldSuspendUI && m_sceneStack.size() >= 2)
+                    ? &m_sceneStack[m_sceneStack.size() - 2].suspendedUI
+                    : nullptr;
+            activateNewPrimaryImmediate(newId, "PrimaryScene", std::move(scenePtr), suspendUiTarget);
+        };
+
+        enqueueTransitionOrCommit(transitionCfg, std::move(commitAction));
     }
 
     template<typename T, typename... Args>
-    void pushScene(Args&&... args) {
-        pushScene<T>(SceneStackRetention::RebuildOnPop, false, std::forward<Args>(args)...);
+    void pushSceneWithTransition(const SceneTransitionConfig& transitionCfg, Args&&... args) {
+        const SceneStackRetention defaultRetention =
+            (m_backStackPolicy == SceneBackStackPolicy::SuspendInMemory)
+                ? SceneStackRetention::SuspendInMemory
+                : SceneStackRetention::RebuildOnPop;
+        pushSceneWithTransition<T>(transitionCfg, defaultRetention, false,
+                                   std::forward<Args>(args)...);
     }
 
     // ★ 平級切換：原地替換堆疊頂端場景，不驚動上一級場景
     template<typename T, typename... Args>
     void replaceTopScene(Args&&... args) {
-        auto factory = makeSceneFactory<T>(args...);
-        auto scenePtr = std::make_unique<T>(m_ctx, *this, std::forward<Args>(args)...);
-        SceneID newId = scenePtr->getID().get();
+        replaceTopSceneWithTransition<T>(m_defaultTransition, std::forward<Args>(args)...);
+    }
 
-        std::lock_guard<std::mutex> lock(m_pendingMutex);
-        m_pendingOps.push_back([this, newId, typeIdx = std::type_index(typeid(T)),
-                                factory = std::move(factory), s = std::move(scenePtr)]() mutable {
+    template<typename T, typename... Args>
+    void replaceTopSceneWithTransition(const SceneTransitionConfig& transitionCfg, Args&&... args) {
+        auto factory = makeSceneFactory<T>(args...);
+        auto creator = makeOneShotSceneCreator<T>(std::forward<Args>(args)...);
+        const auto typeIdx = std::type_index(typeid(T));
+
+        MoveOnlyTask commitAction = [this, typeIdx,
+                                     factory = std::move(factory),
+                                     creator = std::move(creator)]() mutable {
+            auto scenePtr = creator();
+            if (!scenePtr) return;
+            const SceneID newId = scenePtr->getID().get();
+
             destroyCurrentPrimaryImmediate();
-            if (!m_sceneStack.empty()) {
-                destroySuspendedEntryImmediate(m_sceneStack.back());
-                m_sceneStack.pop_back();
+            if (m_backStackPolicy != SceneBackStackPolicy::Disabled) {
+                if (!m_sceneStack.empty()) {
+                    destroySuspendedEntryImmediate(m_sceneStack.back());
+                    m_sceneStack.pop_back();
+                }
+
+                SceneStackEntry entry;
+                entry.typeIndex = typeIdx;
+                entry.tag = "PrimaryScene";
+                entry.retention = (m_backStackPolicy == SceneBackStackPolicy::SuspendInMemory)
+                                      ? SceneStackRetention::SuspendInMemory
+                                      : SceneStackRetention::RebuildOnPop;
+                entry.factory = std::move(factory);
+                m_sceneStack.push_back(std::move(entry));
             }
 
-            SceneStackEntry entry;
-            entry.typeIndex = typeIdx;
-            entry.tag = "PrimaryScene";
-            entry.retention = SceneStackRetention::RebuildOnPop;
-            entry.factory = std::move(factory);
-            m_sceneStack.push_back(std::move(entry));
+            activateNewPrimaryImmediate(newId, "PrimaryScene", std::move(scenePtr), nullptr);
+        };
 
-            activateNewPrimaryImmediate(newId, "PrimaryScene", std::move(s), nullptr);
-        });
+        enqueueTransitionOrCommit(transitionCfg, std::move(commitAction));
     }
 
     // ★ 退回返回堆疊上一級場景
     bool popScene();
+    bool popScene(const SceneTransitionConfig& transitionCfg);
     bool canPopScene() const noexcept;
     std::size_t getBackStackDepth() const noexcept;
     void setMaxStackDepth(std::size_t maxDepth) noexcept { m_maxStackDepth = maxDepth < 2 ? 2 : maxDepth; }
@@ -207,6 +328,28 @@ public:
     Scene* getCurrentScene() const;
 
 private:
+    struct InterstitialSceneSlot {
+        std::unique_ptr<Scene> scene;
+        std::unique_ptr<UIContainer> cachedUI;
+        bool active = false;
+    };
+
+    struct PendingTransitionRequest {
+        SceneTransitionConfig config;
+        MoveOnlyTask commitAction;
+    };
+
+    struct ActiveTransition {
+        SceneTransitionConfig config;
+        MoveOnlyTask commitAction;
+        TransitionPhase phase = TransitionPhase::None;
+        float phaseElapsed = 0.0f;
+        bool committed = false;
+        bool interstitialActive = false;
+        std::string activeInterstitialSceneKey;
+        std::shared_ptr<TransitionLoadTracker> loadTracker;
+    };
+
     template<typename T, typename... Args>
     std::function<std::unique_ptr<Scene>()> makeSceneFactory(const Args&... args) {
         if constexpr ((std::is_copy_constructible_v<std::decay_t<Args>> && ...)) {
@@ -221,13 +364,34 @@ private:
         }
     }
 
+    template<typename T, typename... Args>
+    std::function<std::unique_ptr<Scene>()> makeOneShotSceneCreator(Args&&... args) {
+        auto argTuple = std::make_shared<std::tuple<std::decay_t<Args>...>>(std::forward<Args>(args)...);
+        return [this, argTuple = std::move(argTuple)]() -> std::unique_ptr<Scene> {
+            return std::apply([this](auto&... captured) {
+                return std::make_unique<T>(m_ctx, *this, std::move(captured)...);
+            }, *argTuple);
+        };
+    }
+
     void bindBackNavigationEvent();
+    void unbindBackNavigationEvent();
+    void enqueueTransitionOrCommit(const SceneTransitionConfig& cfg, MoveOnlyTask commitAction);
+    void beginTransitionImmediate(SceneTransitionConfig cfg, MoveOnlyTask commitAction);
+    void stepTransition(float rawDt);
+    void executeCommitForActiveTransition();
+    void publishTransitionState(float progress);
+    void registerPreloadedInterstitialImmediate(const std::string& key, std::unique_ptr<Scene> scene);
+    void activateInterstitialSceneIfPresent(const std::string& key);
+    void deactivateActiveInterstitialScene();
+    void clearAllInterstitialScenesImmediate();
+
     void stepSlot(SceneSlot& slot, float rawDt);
     void startDedicatedLoop(SceneSlot& slot);
     void stopAndClearAllImmediate();
     void destroyCurrentPrimaryImmediate();
     void destroySuspendedEntryImmediate(SceneStackEntry& entry);
-    std::unique_ptr<UIContainer>* suspendOrDestroyCurrentTopImmediate();
+    bool suspendOrDestroyCurrentTopImmediate();
     void activateNewPrimaryImmediate(SceneID newId, std::string tag, std::unique_ptr<Scene> scene,
                                      std::unique_ptr<UIContainer>* outSuspendedUI);
     void restoreTopStackEntryImmediate();
@@ -235,14 +399,24 @@ private:
     void enforceMaxStackDepthImmediate();
 
     CoreContext& m_ctx;
+    SceneBackStackPolicy m_backStackPolicy = SceneBackStackPolicy::RebuildOnPop;
+    bool m_backNavBound = false;
 
     mutable std::mutex m_scenesMutex;
     std::vector<std::unique_ptr<SceneSlot>> m_scenes;
     SceneID m_primarySceneId = 0;
 
-    // 混合式場景返回堆疊（僅於主執行緒安全點 applyPendingOperations 修改）
+    // 混合式場景返回堆疊（僅在 m_backStackPolicy != Disabled 時使用）
     std::vector<SceneStackEntry> m_sceneStack;
     std::size_t m_maxStackDepth = 16;
+
+    // 轉場狀態機與預載過場場景（獨立於返回堆疊）
+    SceneTransitionConfig m_defaultTransition{};
+    ActiveTransition m_activeTransition{};
+    std::optional<PendingTransitionRequest> m_queuedTransition;
+    std::atomic<bool> m_isTransitioningAtomic{false};
+    bool m_silentDisposeOldUI = false;
+    std::unordered_map<std::string, InterstitialSceneSlot> m_interstitialScenes;
 
     std::mutex m_pendingMutex;
     std::vector<MoveOnlyTask> m_pendingOps;

@@ -5,6 +5,7 @@
 #include <Core/Depersonalization.h>
 #include <unordered_map>
 #include <vector>
+#include <string>
 #include <functional>
 #include <typeindex>
 #include <utility>
@@ -21,9 +22,9 @@ public:
     // 1. 一般訂閱（回傳專屬訂閱憑證 Depersonalization，可用於單筆退訂）
     template <typename T>
     Depersonalization subscribe(EventCallback<T> callback, Depersonalization ownerId = Depersonalization(0)) {
-        auto type = std::type_index(typeid(T));
+        const std::string typeKey(typeid(T).name());
         Depersonalization subId; // 自動生成唯一 ID
-        m_subscribers[type].push_back({
+        m_subscribers[typeKey].push_back({
             subId,
             ownerId,
             [cb = std::move(callback)](Event& event) { cb(static_cast<T&>(event)); },
@@ -35,9 +36,9 @@ public:
     // 2. 優先訂閱（排在佇列最前端）
     template <typename T>
     Depersonalization subscribePriority(EventCallback<T> callback, Depersonalization ownerId = Depersonalization(0)) {
-        auto type = std::type_index(typeid(T));
+        const std::string typeKey(typeid(T).name());
         Depersonalization subId;
-        m_subscribers[type].insert(m_subscribers[type].begin(), {
+        m_subscribers[typeKey].insert(m_subscribers[typeKey].begin(), {
             subId,
             ownerId,
             [cb = std::move(callback)](Event& event) { cb(static_cast<T&>(event)); },
@@ -55,7 +56,7 @@ public:
 
     void unsubscribe(std::type_index type, Depersonalization subId) {
         if (!subId.isValid()) return;
-        auto it = m_subscribers.find(type);
+        auto it = m_subscribers.find(std::string(type.name()));
         if (it == m_subscribers.end()) return;
 
         for (auto& entry : it->second) {
@@ -132,8 +133,7 @@ public:
     template <typename T>
     void publish(T& event) {
         m_eventVersion.fetch_add(1, std::memory_order_release);
-        auto type = std::type_index(typeid(T));
-        auto it = m_subscribers.find(type);
+        auto it = m_subscribers.find(std::string(typeid(T).name()));
         if (it == m_subscribers.end()) return;
 
         ++m_dispatchDepth;
@@ -172,7 +172,7 @@ private:
         m_hasDirtyEntries = false;
     }
 
-    std::unordered_map<std::type_index, std::vector<SubscriberEntry>> m_subscribers;
+    std::unordered_map<std::string, std::vector<SubscriberEntry>> m_subscribers;
     int m_dispatchDepth = 0;
     bool m_hasDirtyEntries = false;
 	std::mutex m_queueMutex;

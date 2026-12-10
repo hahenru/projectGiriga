@@ -66,10 +66,16 @@ GomokuLanLobbyScene::GomokuLanLobbyScene(CoreContext& ctx,
 void GomokuLanLobbyScene::onEnter() {
     *m_alive = true;
     m_switchedToMatch = false;
+    m_inCountdownContinuousLoop = false;
     m_lastSyncedRevision = 0;
-    // 回到區域網路大廳：確保引擎處於事件阻塞模式 Until_the_Echo_Response
+    // 回到區域網路大廳：若已處於倒數中則維持完整迴圈，否則切回事件阻塞模式
     if (m_appCtx && m_appCtx->engine) {
-        m_appCtx->engine->setLoopState<Until_the_Echo_Response>(true, std::chrono::milliseconds(1000));
+        if (m_session && m_session->getPhase() == SessionPhase::EnteringCountdown) {
+            m_inCountdownContinuousLoop = true;
+            m_appCtx->engine->setLoopState<Loop_even_matter_what_happens>();
+        } else {
+            m_appCtx->engine->setLoopState<Until_the_Echo_Response>(true, std::chrono::milliseconds(1000));
+        }
     }
     if (m_session && m_session->getPhase() == SessionPhase::MatchEnded) {
         m_session->returnToRoomFromMatch();
@@ -127,6 +133,18 @@ void GomokuLanLobbyScene::update(const SceneClock& clock) {
 
     if (m_session->getRevision() != m_lastSyncedRevision) {
         syncUIFromSession();
+    }
+
+    // 準備倒數計時啟動瞬間立即切入完整迴圈模式，避免阻塞模式導致倒數 UI 卡頓；若倒數中斷則切回阻塞模式
+    if (m_appCtx && m_appCtx->engine) {
+        const bool isCountdown = (m_session->getPhase() == SessionPhase::EnteringCountdown);
+        if (isCountdown && !m_inCountdownContinuousLoop) {
+            m_inCountdownContinuousLoop = true;
+            m_appCtx->engine->setLoopState<Loop_even_matter_what_happens>();
+        } else if (!isCountdown && m_inCountdownContinuousLoop) {
+            m_inCountdownContinuousLoop = false;
+            m_appCtx->engine->setLoopState<Until_the_Echo_Response>(true, std::chrono::milliseconds(1000));
+        }
     }
 }
 

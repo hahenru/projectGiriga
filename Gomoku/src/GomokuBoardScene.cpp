@@ -161,7 +161,10 @@ std::unique_ptr<UIContainer> GomokuBoardScene::createUI() {
     });
     gearBtn->setOnClick([this, alive]() {
         if (!*alive) return;
-        m_manager.switchScene<GomokuSettingsScene>(m_appCtx, GomokuReturnTarget::Board, m_rules);
+        m_manager.pushScene<GomokuSettingsScene>(
+            SceneStackRetention::SuspendInMemory, false,
+            m_appCtx, GomokuReturnTarget::Board, m_rules
+        );
     });
 
     // 第一行標題加大兩級字（40 -> 60），底下兩排加大一級（28 -> 36，24 -> 32）

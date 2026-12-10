@@ -45,6 +45,10 @@ public:
     virtual void onSuspend() {}
     virtual void onResume() {}
 
+    // 轉場生命週期鉤子（可選覆寫，預設為空，不主動干預 AudioSystem 同曲續播）
+    virtual void onTransitionOutStart() {}
+    virtual void onTransitionInComplete() {}
+
     // 系統返回 / 預測返回場景攔截（僅由 SceneManager 派發給堆疊最頂層場景；回傳 true 表示已消化或禁止返回）
     virtual bool onBackNavigation(int phase, float progress, int swipeEdge) {
         (void)phase; (void)progress; (void)swipeEdge;

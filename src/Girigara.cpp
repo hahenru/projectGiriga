@@ -237,7 +237,8 @@ void Girigara::initHeadlessSubsystems() {
         m_network = std::make_unique<ENetNode>(*m_context->logger);
     }
 
-    m_sceneManager = std::make_unique<SceneManager>(*m_context);
+    // 無頭伺服器強制停用返回堆疊與 BackNavigationEvent
+    m_sceneManager = std::make_unique<SceneManager>(*m_context, SceneBackStackPolicy::Disabled);
 
     if (m_network) {
         m_networkSystem = std::make_unique<NetworkSystem>(
@@ -299,8 +300,9 @@ void Girigara::initGraphicalSubsystems() {
     // 3. 載入預設字型（註：Shader 將於下一步改為載入 SPIR-V 與 VulkanPipeline）
     m_clientResources->loadFont("default", "./assets/font/NaikaiFont-Regular.ttf", 48);
 
-    // 4. 建立場景管理器與網路路由器
-    m_sceneManager = std::make_unique<SceneManager>(*m_context);
+    // 4. 建立場景管理器與網路路由器（依應用設定決定返回堆疊策略與預設轉場）
+    m_sceneManager = std::make_unique<SceneManager>(*m_context, m_config.backStackPolicy);
+    m_sceneManager->setDefaultTransition(m_config.defaultTransition);
     if (m_network) {
         m_networkSystem = std::make_unique<NetworkSystem>(
             *m_network, *m_context->eventBus, *m_sceneManager, *m_context->logger
@@ -454,12 +456,26 @@ bool Girigara::consumeHostWakeup(Girigara& host) noexcept {
 }
 
 bool Girigara::hasHostPendingUIWork(const Girigara& host) noexcept {
+    if (host.m_sceneManager && host.m_sceneManager->isTransitioning()) {
+        return true;
+    }
 #ifndef GIRIGARA_SERVER
-    return host.m_uiManager && host.m_uiManager->hasDyingSceneUI();
+    return host.m_uiManager && (host.m_uiManager->hasDyingSceneUI() || host.m_uiManager->isTransitioning());
 #else
-    (void)host;
     return false;
 #endif
+}
+
+bool Girigara::isHostTransitioning(const Girigara& host) noexcept {
+    if (host.m_sceneManager && host.m_sceneManager->isTransitioning()) {
+        return true;
+    }
+#ifndef GIRIGARA_SERVER
+    if (host.m_uiManager && host.m_uiManager->isTransitioning()) {
+        return true;
+    }
+#endif
+    return false;
 }
 
 bool Girigara::shouldContinueLoop(const Girigara& host) {
@@ -532,15 +548,24 @@ void Girigara::stepHostLogic(Girigara& host, float dt) {
     }
 }
 
-void Girigara::renderHostWindows(Girigara& host) {
+bool Girigara::renderHostWindows(Girigara& host) {
 #ifndef GIRIGARA_SERVER
-    if (host.m_config.headless) return;
+    if (host.m_config.headless) return true;
+    bool allRendered = true;
     for (size_t i = 0; i < host.m_windows.size(); ++i) {
         auto& win = host.m_windows[i];
         if (!win || !win->hasRenderSurface()) continue;
+        int fbW = 0, fbH = 0;
+        win->getFramebufferSize(fbW, fbH);
+        if (fbW <= 0 || fbH <= 0) continue;
+
         uint32_t imageIndex = 0;
         VkCommandBuffer cmd = win->beginCommandBuffer(imageIndex);
-        if (cmd == VK_NULL_HANDLE) continue;
+        if (cmd == VK_NULL_HANDLE) {
+            // Swapchain 剛因 OUT_OF_DATE 重建而略過本幀，需通知阻塞迴圈補畫下一幀
+            allRendered = false;
+            continue;
+        }
 
         if (i == 0 && host.m_sceneManager) {
             if (auto* engineScene = dynamic_cast<EngineScene*>(host.m_sceneManager->getCurrentScene())) {
@@ -554,8 +579,37 @@ void Girigara::renderHostWindows(Girigara& host) {
         }
         win->endFrame(imageIndex);
     }
+    return allRendered;
 #else
     (void)host;
+    return true;
+#endif
+}
+
+bool Girigara::syncHostWindowResize(Girigara& host, int& lastFbWidth, int& lastFbHeight) {
+#ifndef GIRIGARA_SERVER
+    if (host.m_config.headless || host.m_windows.empty() || !host.m_windows.front()) {
+        return false;
+    }
+    int curW = 0, curH = 0;
+    host.m_windows.front()->getFramebufferSize(curW, curH);
+    if (curW <= 0 || curH <= 0) {
+        return false;
+    }
+    if (curW != lastFbWidth || curH != lastFbHeight) {
+        lastFbWidth = curW;
+        lastFbHeight = curH;
+        if (host.m_uiManager) {
+            host.m_uiManager->onWindowResize(static_cast<float>(curW), static_cast<float>(curH));
+        }
+        return true;
+    }
+    return false;
+#else
+    (void)host;
+    (void)lastFbWidth;
+    (void)lastFbHeight;
+    return false;
 #endif
 }
 
@@ -569,6 +623,17 @@ void Girigara::runContinuousLoop(Girigara& host) {
         host.runGraphicalLoop();
 #endif
     }
+}
+
+void Girigara::runContinuousLoopWhile(Girigara& host, const std::function<bool()>& keepRunning) {
+    if (host.m_config.headless) {
+        return;
+    }
+#ifndef GIRIGARA_SERVER
+    host.runGraphicalLoop(keepRunning);
+#else
+    (void)keepRunning;
+#endif
 }
 
 void Girigara::runLoop(Girigara& host) {
@@ -635,7 +700,7 @@ void Girigara::runHeadlessLoop() {
 #endif
 
 #ifndef GIRIGARA_SERVER
-void Girigara::runGraphicalLoop() {
+void Girigara::runGraphicalLoop(const std::function<bool()>& extraContinuePred) {
     if (m_windows.empty()) return;
 
     using clock = std::chrono::steady_clock;
@@ -656,7 +721,7 @@ void Girigara::runGraphicalLoop() {
     auto nextFrame = lastTime;
     std::chrono::nanoseconds accumulator{0};
 
-    while (shouldContinueLoop(*this)) {
+    while (shouldContinueLoop(*this) && (!extraContinuePred || extraContinuePred())) {
         auto currentTime = clock::now();
         auto frameTime = currentTime - lastTime;
         lastTime = currentTime;

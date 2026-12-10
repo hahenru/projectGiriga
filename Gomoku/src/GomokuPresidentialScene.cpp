@@ -1,5 +1,6 @@
 #include <GomokuPresidentialScene.h>
 #include <GomokuLanLobbyScene.h>
+#include <GomokuSettingsScene.h>
 #include <Core/CoreContext.h>
 #include <Core/GirigaraLoopStates.h>
 #include <Core/InputCode.h>
@@ -171,6 +172,132 @@ namespace {
     private:
         std::shared_ptr<GomokuLanSession> m_session;
     };
+
+    // 無紋理程序化小齒輪按鈕（與本地對弈一致，用於遊戲中開啟設定而不斷線）
+    class PresidentialGearButton final : public UIButton {
+    public:
+        PresidentialGearButton(float x, float y, float w, float h)
+            : UIButton(x, y, w, h) {}
+
+        void render(UIRenderer& renderer) override {
+            if (!isVisible()) return;
+            UIButton::render(renderer);
+
+            const float gx = getGlobalX();
+            const float gy = getGlobalY();
+            const float w = getLocalWidth();
+            const float h = getLocalHeight();
+            const float cx = gx + w * 0.5f;
+            const float cy = gy + h * 0.5f;
+            const float s = std::min(w, h) * 0.58f;
+
+            const float r = 0.94f, g = 0.89f, b = 0.74f, a = 1.0f;
+            const float toothLong = s * 0.96f;
+            const float toothThick = s * 0.24f;
+            renderer.drawQuad(cx - toothThick * 0.5f, cy - toothLong * 0.5f, toothThick, toothLong, r, g, b, a);
+            renderer.drawQuad(cx - toothLong * 0.5f, cy - toothThick * 0.5f, toothLong, toothThick, r, g, b, a);
+
+            const float diagOffset = s * 0.28f;
+            const float diagSize = s * 0.24f;
+            renderer.drawQuad(cx - diagOffset - diagSize * 0.5f, cy - diagOffset - diagSize * 0.5f, diagSize, diagSize, r, g, b, a);
+            renderer.drawQuad(cx + diagOffset - diagSize * 0.5f, cy - diagOffset - diagSize * 0.5f, diagSize, diagSize, r, g, b, a);
+            renderer.drawQuad(cx - diagOffset - diagSize * 0.5f, cy + diagOffset - diagSize * 0.5f, diagSize, diagSize, r, g, b, a);
+            renderer.drawQuad(cx + diagOffset - diagSize * 0.5f, cy + diagOffset - diagSize * 0.5f, diagSize, diagSize, r, g, b, a);
+
+            const float body = s * 0.64f;
+            renderer.drawQuad(cx - body * 0.5f, cy - body * 0.5f, body, body, r, g, b, a);
+
+            const float hole = s * 0.28f;
+            renderer.drawQuad(cx - hole * 0.5f, cy - hole * 0.5f, hole, hole, 0.20f, 0.23f, 0.30f, 1.0f);
+        }
+    };
+
+    // 開局等待／5 秒倒數中央漸層黑色半透明橫幅：
+    // - 寬度固定為整個螢幕寬度的 80%（水平置中）
+    // - 高度自動適應內含文字高度並垂直置中於螢幕
+    // - 水平透明度：最左最右 5%，左右各 15% 線性漸進至 70%，中間 70% 恆定為 70%
+    class StartCountdownBanner final : public UIElement {
+    public:
+        explicit StartCountdownBanner(IResourceManager& resources)
+            : UIElement(0.0f, 0.0f, 100.0f, 100.0f, "StartCountdownBanner"),
+              m_label(0.0f, 0.0f, resources, U"", 48) {
+            setSizePercent(100.0f, 100.0f);
+            setVisible(false);
+            m_label.setAutoShrink(false);
+            m_label.setColor(0.98f, 0.92f, 0.72f, 1.0f);
+        }
+
+        void setBannerText(const std::u32string& text) {
+            if (m_currentText == text) return;
+            m_currentText = text;
+            m_label.setText(text);
+        }
+
+        void render(UIRenderer& renderer) override {
+            if (!m_visible || m_currentText.empty()) return;
+
+            const float screenW = renderer.getScreenWidth();
+            const float screenH = renderer.getScreenHeight();
+            if (screenW <= 1.0f || screenH <= 1.0f) return;
+
+            // 依螢幕寬度微調字體大小，並自動依據文字高度計算橫幅高度與垂直置中座標
+            const unsigned int targetFont = static_cast<unsigned int>(std::clamp(screenH * 0.062f, 28.0f, 64.0f));
+            if (m_label.getFontSize() != targetFont) {
+                m_label.setFontSize(targetFont);
+            }
+
+            const float textW = m_label.getLocalWidth();
+            const float textH = std::max(m_label.getLocalHeight(), static_cast<float>(targetFont) * 1.15f);
+            const float padY = std::max(18.0f, textH * 0.45f);
+
+            const float bannerW = screenW * 0.80f;
+            const float bannerH = textH + padY * 2.0f;
+            const float bannerX = (screenW - bannerW) * 0.5f;
+            const float bannerY = (screenH - bannerH) * 0.5f;
+
+            constexpr float kEdgeAlpha = 0.05f;
+            constexpr float kCenterAlpha = 0.70f;
+            constexpr float kEdgeRatio = 0.15f;
+            constexpr int kGradientSteps = 24;
+
+            const float edgeW = bannerW * kEdgeRatio;
+            const float midW = bannerW * (1.0f - kEdgeRatio * 2.0f); // 中間 70%
+            const float stepW = edgeW / static_cast<float>(kGradientSteps);
+
+            // 左側 15% 漸進區：5% -> 70%
+            for (int i = 0; i < kGradientSteps; ++i) {
+                const float t = (static_cast<float>(i) + 0.5f) / static_cast<float>(kGradientSteps);
+                const float alpha = kEdgeAlpha + (kCenterAlpha - kEdgeAlpha) * t;
+                const float segX = bannerX + static_cast<float>(i) * stepW;
+                renderer.drawQuad(segX, bannerY, stepW + 0.5f, bannerH, 0.0f, 0.0f, 0.0f, alpha);
+            }
+
+            // 中間 70% 恆定不透明度區：70%
+            renderer.drawQuad(bannerX + edgeW, bannerY, midW + 0.5f, bannerH, 0.0f, 0.0f, 0.0f, kCenterAlpha);
+
+            // 右側 15% 漸進區：70% -> 5%
+            const float rightStartX = bannerX + edgeW + midW;
+            for (int i = 0; i < kGradientSteps; ++i) {
+                const float t = (static_cast<float>(i) + 0.5f) / static_cast<float>(kGradientSteps);
+                const float alpha = kCenterAlpha - (kCenterAlpha - kEdgeAlpha) * t;
+                const float segX = rightStartX + static_cast<float>(i) * stepW;
+                renderer.drawQuad(segX, bannerY, stepW + 0.5f, bannerH, 0.0f, 0.0f, 0.0f, alpha);
+            }
+
+            // 內含文字於橫幅正中央繪製
+            const float textX = bannerX + (bannerW - textW) * 0.5f;
+            const float textY = bannerY + (bannerH - textH) * 0.5f;
+            m_label.setPosition(textX, textY);
+            m_label.render(renderer);
+        }
+
+        bool handleMouseMove(double, double) override { return false; }
+        bool handleMouseButton(int, int, int, double, double) override { return false; }
+
+    private:
+        UIText m_label;
+        std::u32string m_currentText;
+    };
 }
 
 GomokuPresidentialScene::GomokuPresidentialScene(CoreContext& ctx,
@@ -187,6 +314,7 @@ void GomokuPresidentialScene::onEnter() {
     *m_alive = true;
     m_lastSyncedRevision = 0;
     m_endReturnDelaySec = 0.0f;
+    m_lastDisplayedExitSec = -1;
     m_returningToLobby = false;
     // 進入總統套房：切換引擎為高速持續迴圈模式，確保藍綠色呼吸燈與倒數流暢 60fps
     if (m_appCtx && m_appCtx->engine) {
@@ -195,6 +323,11 @@ void GomokuPresidentialScene::onEnter() {
     if (m_ctx.logger) {
         m_ctx.logger->info("[Gomoku] 進入總統套房多人對戰場景（切換為 Loop_even_matter_what_happens）");
     }
+}
+
+void GomokuPresidentialScene::onResume() {
+    // 從設定場景返回總統套房時，立刻同步最新對局狀態（對局在背景持續更新中）
+    syncUIFromMatch();
 }
 
 void GomokuPresidentialScene::onExit() {
@@ -214,6 +347,7 @@ void GomokuPresidentialScene::onExit() {
     m_lockInBtn = nullptr;
     m_undoBtn = nullptr;
     m_surrenderBtn = nullptr;
+    m_countdownBanner = nullptr;
 }
 
 void GomokuPresidentialScene::update(const SceneClock& clock) {
@@ -226,12 +360,17 @@ void GomokuPresidentialScene::update(const SceneClock& clock) {
     }
     updateTurnBreathingBackground();
 
-    // 遊戲結束後停留 3 秒（或斷線時）自動回到「區域網路對戰設定場景」
+    // 遊戲結束後停留 3 秒（或斷線時）即時顯示倒數並自動回到「區域網路對戰設定場景」
     if (!m_returningToLobby &&
         (m_session->getPhase() == SessionPhase::MatchEnded ||
          m_session->getPhase() == SessionPhase::InRoom ||
          m_session->getPhase() == SessionPhase::Disconnected)) {
         m_endReturnDelaySec += clock.rawDt;
+        const int remainSec = std::max(0, static_cast<int>(std::ceil(3.0f - m_endReturnDelaySec)));
+        if (m_voteTimerText && remainSec != m_lastDisplayedExitSec) {
+            m_lastDisplayedExitSec = remainSec;
+            m_voteTimerText->setText(toU32(std::to_string(remainSec) + " 秒後自動返回區域網路設定..."));
+        }
         if (m_endReturnDelaySec >= 3.0f || m_session->getPhase() == SessionPhase::InRoom) {
             m_returningToLobby = true;
             m_session->returnToRoomFromMatch();
@@ -266,6 +405,24 @@ std::unique_ptr<UIContainer> GomokuPresidentialScene::createUI() {
     auto* heading = sidePanel->emplaceChild<UIText>(0.0f, 0.0f, *m_ctx.resources, U"總統套房", 52);
     heading->setPositionPercent(6.0f, 3.5f);
     heading->setColor(0.98f, 0.86f, 0.56f, 1.0f);
+
+    // 側邊欄右上角小齒輪設定按鈕：以 SuspendInMemory + keepUpdatingWhenSuspended 進入設定，不斷線且可返回
+    auto* gearBtn = sidePanel->emplaceChild<PresidentialGearButton>(0.0f, 0.0f, 60.0f, 60.0f);
+    gearBtn->setPositionPercent(82.0f, 3.0f);
+    gearBtn->setSizePercent(13.5f, 9.5f);
+    gearBtn->setColors({
+        .normal   = {0.24f, 0.27f, 0.35f, 1.0f},
+        .hovered  = {0.34f, 0.38f, 0.48f, 1.0f},
+        .pressed  = {0.18f, 0.20f, 0.28f, 1.0f},
+        .disabled = {0.25f, 0.25f, 0.25f, 0.6f}
+    });
+    gearBtn->setOnClick([this, alive]() {
+        if (!*alive) return;
+        m_manager.pushScene<GomokuSettingsScene>(
+            SceneStackRetention::SuspendInMemory, true,
+            m_appCtx, GomokuReturnTarget::Presidential
+        );
+    });
 
     m_roleText = sidePanel->emplaceChild<UIText>(0.0f, 0.0f, *m_ctx.resources, U"身分：觀戰", 28);
     m_roleText->setPositionPercent(6.0f, 14.5f);
@@ -354,6 +511,14 @@ std::unique_ptr<UIContainer> GomokuPresidentialScene::createUI() {
         }
     });
 
+    // 最上層掛載開局等待／5 秒倒數中央漸層橫幅
+    m_countdownBanner = root->emplaceChild<StartCountdownBanner>(*m_ctx.resources);
+
+    // 通知伺服器：本客戶端總統套房場景與 UI 已載入完成
+    if (m_session) {
+        m_session->notifyMatchSceneLoaded();
+    }
+
     syncUIFromMatch();
     return root;
 }
@@ -364,8 +529,11 @@ void GomokuPresidentialScene::syncUIFromMatch() {
     const auto& v = m_session->getMatchView();
 
     const bool ended = (m_session->getPhase() == SessionPhase::MatchEnded);
+    const bool isPlayingStage = !ended && (v.startStage == MatchStartStage::Playing);
     const AssignedRole activeRole = (v.currentTurn == StoneColor::Black)
         ? AssignedRole::Black : AssignedRole::White;
+
+    updateStartCountdownBanner();
 
     if (m_roleText) {
         std::string rStr = "你的陣營：";
@@ -379,6 +547,12 @@ void GomokuPresidentialScene::syncUIFromMatch() {
         if (ended) {
             m_turnText->setText(toU32(v.endReason.empty() ? "對局結束，即將返回房間" : v.endReason));
             m_turnText->setColor(1.0f, 0.82f, 0.28f, 1.0f);
+        } else if (v.startStage == MatchStartStage::WaitingPlayers) {
+            m_turnText->setText(U"等待全體玩家載入場景...");
+            m_turnText->setColor(0.84f, 0.90f, 0.98f, 1.0f);
+        } else if (v.startStage == MatchStartStage::Countdown) {
+            m_turnText->setText(U"全體就緒，準備開局！");
+            m_turnText->setColor(0.98f, 0.86f, 0.44f, 1.0f);
         } else if (v.currentTurn == StoneColor::Black) {
             m_turnText->setText(v.isRunoff ? U"黑方二次投票（同票決選）" : U"目前回合：黑方投票中");
             m_turnText->setColor(0.96f, 0.88f, 0.66f, 1.0f);
@@ -390,7 +564,15 @@ void GomokuPresidentialScene::syncUIFromMatch() {
 
     if (m_voteTimerText) {
         if (ended) {
-            m_voteTimerText->setText(U"3 秒後自動返回區域網路設定...");
+            const int remainSec = std::max(0, static_cast<int>(std::ceil(3.0f - m_endReturnDelaySec)));
+            m_lastDisplayedExitSec = remainSec;
+            m_voteTimerText->setText(toU32(std::to_string(remainSec) + " 秒後自動返回區域網路設定..."));
+        } else if (v.startStage == MatchStartStage::WaitingPlayers) {
+            m_voteTimerText->setText(toU32("已載入玩家：" + std::to_string(v.loadedPlayerCount) + "/" +
+                                           std::to_string(std::max(1, v.totalConnectedCount))));
+        } else if (v.startStage == MatchStartStage::Countdown) {
+            const int sec = std::clamp(static_cast<int>(std::ceil(v.startCountdownSec)), 1, 5);
+            m_voteTimerText->setText(toU32("開局倒數：" + std::to_string(sec) + " 秒"));
         } else {
             int sec = std::max(0, static_cast<int>(std::ceil(v.voteTimerSec)));
             m_voteTimerText->setText(toU32("10 秒判定倒數：" + std::to_string(sec) + " 秒（需>=70%）"));
@@ -416,7 +598,7 @@ void GomokuPresidentialScene::syncUIFromMatch() {
     }
 
     if (m_lockInBtn) {
-        const bool canLockIn = !ended && v.myRole != AssignedRole::Spectator &&
+        const bool canLockIn = isPlayingStage && v.myRole != AssignedRole::Spectator &&
                                v.myRole == activeRole && v.myHasVotedMove;
         m_lockInBtn->setLocked(!canLockIn);
         if (v.myHasLockedIn && !ended) {
@@ -435,7 +617,7 @@ void GomokuPresidentialScene::syncUIFromMatch() {
     }
 
     if (m_undoBtn) {
-        const bool canUndoNow = !ended && v.myRole != AssignedRole::Spectator &&
+        const bool canUndoNow = isPlayingStage && v.myRole != AssignedRole::Spectator &&
                                 v.myRole != activeRole && v.moveCount > 0;
         m_undoBtn->setLocked(!canUndoNow);
         const int myUndoCnt = (v.myRole == AssignedRole::Black) ? v.blackUndoCount : v.whiteUndoCount;
@@ -456,7 +638,7 @@ void GomokuPresidentialScene::syncUIFromMatch() {
                 m_surrenderBtn->markTransformDirty();
             }
         } else {
-            m_surrenderBtn->setLocked(v.myRole == AssignedRole::Spectator);
+            m_surrenderBtn->setLocked(!isPlayingStage || v.myRole == AssignedRole::Spectator);
             const int myTeamTotal = (v.myRole == AssignedRole::Black) ? v.blackOnlineCount : v.whiteOnlineCount;
             std::string sStr = "投降 (" + std::to_string(v.myTeamSurrenderVotes) + "/" +
                                std::to_string(myTeamTotal) + " 需80%)";
@@ -468,6 +650,29 @@ void GomokuPresidentialScene::syncUIFromMatch() {
     }
 }
 
+void GomokuPresidentialScene::updateStartCountdownBanner() {
+    auto* banner = dynamic_cast<StartCountdownBanner*>(m_countdownBanner);
+    if (!banner || !m_session) return;
+
+    const auto& v = m_session->getMatchView();
+    if (m_session->getPhase() != SessionPhase::InMatch || v.startStage == MatchStartStage::Playing) {
+        banner->setVisible(false);
+        return;
+    }
+
+    if (v.startStage == MatchStartStage::WaitingPlayers) {
+        const int total = std::max(1, v.totalConnectedCount);
+        banner->setBannerText(toU32("等待全體玩家載入場景... (" +
+                                    std::to_string(v.loadedPlayerCount) + "/" +
+                                    std::to_string(total) + ")"));
+        banner->setVisible(true);
+    } else if (v.startStage == MatchStartStage::Countdown) {
+        const int sec = std::clamp(static_cast<int>(std::ceil(v.startCountdownSec)), 1, 5);
+        banner->setBannerText(toU32("對局即將開始：" + std::to_string(sec) + " 秒"));
+        banner->setVisible(true);
+    }
+}
+
 void GomokuPresidentialScene::updateTurnBreathingBackground() {
     if (!m_bgPanel || !m_sidePanel || !m_session) return;
 
@@ -475,6 +680,7 @@ void GomokuPresidentialScene::updateTurnBreathingBackground() {
     const AssignedRole activeRole = (v.currentTurn == StoneColor::Black)
         ? AssignedRole::Black : AssignedRole::White;
     const bool isMyTurn = (m_session->getPhase() == SessionPhase::InMatch) &&
+                          (v.startStage == MatchStartStage::Playing) &&
                           (v.myRole != AssignedRole::Spectator) &&
                           (v.myRole == activeRole);
 

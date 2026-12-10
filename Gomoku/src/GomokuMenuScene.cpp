@@ -3,10 +3,15 @@
 #include <GomokuLanLobbyScene.h>
 #include <GomokuSettingsScene.h>
 #include <Core/CoreContext.h>
+#include <Inline/EncodingUtils.h>
 #include <Scene/SceneManager.h>
+#include <System/FileSystem.h>
 #include <UI/UIButton.h>
 #include <UI/UIPanel.h>
 #include <UI/UIText.h>
+#include <cstdint>
+#include <string>
+#include <vector>
 
 GomokuMenuScene::GomokuMenuScene(CoreContext& ctx,
                                  SceneManager& manager,
@@ -110,7 +115,10 @@ std::unique_ptr<UIContainer> GomokuMenuScene::createUI() {
     }
     settingsBtn->setOnClick([this, alive]() {
         if (!*alive) return;
-        m_manager.switchScene<GomokuSettingsScene>(m_appCtx, GomokuReturnTarget::Menu);
+        m_manager.pushScene<GomokuSettingsScene>(
+            SceneStackRetention::SuspendInMemory, false,
+            m_appCtx, GomokuReturnTarget::Menu
+        );
     });
 
     // 4. 離開遊戲
@@ -132,6 +140,31 @@ std::unique_ptr<UIContainer> GomokuMenuScene::createUI() {
             m_appCtx->onExitGame();
         }
     });
+
+    // 左下角顯示 count.txt 編譯計數
+    std::string buildCountText = "0";
+    if (m_ctx.fileSystem) {
+        std::vector<uint8_t> bytes;
+        if (m_ctx.fileSystem->readBinary("assets/count.txt", bytes) ||
+            m_ctx.fileSystem->readBinary("count.txt", bytes)) {
+            size_t offset = 0;
+            if (bytes.size() >= 3 && bytes[0] == 0xEF && bytes[1] == 0xBB && bytes[2] == 0xBF) {
+                offset = 3;
+            }
+            std::string raw(reinterpret_cast<const char*>(bytes.data() + offset), bytes.size() - offset);
+            const size_t first = raw.find_first_not_of(" \t\r\n");
+            const size_t last = raw.find_last_not_of(" \t\r\n");
+            if (first != std::string::npos && last != std::string::npos) {
+                buildCountText = raw.substr(first, last - first + 1);
+            }
+        }
+    }
+    auto* buildCountLabel = bg->emplaceChild<UIText>(
+        0.0f, 0.0f, *m_ctx.resources,
+        EncodingUtils::utf8ToUtf32("Build #" + buildCountText), 26
+    );
+    buildCountLabel->setPositionPercent(3.0f, 92.0f);
+    buildCountLabel->setColor(0.68f, 0.72f, 0.80f, 0.85f);
 
     return root;
 }

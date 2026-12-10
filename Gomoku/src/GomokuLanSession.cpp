@@ -528,7 +528,7 @@ void GomokuLanSession::update(float /*fallbackDt*/) {
         return;
     }
 
-    // 2. 客戶端每 15 秒送一次心跳包
+    // 2. 客戶端每 15 秒送一次心跳包，並平滑推進本地倒數顯示
     if (!m_isHost && m_phase != SessionPhase::Disconnected && m_myToken != 0) {
         m_clientHeartbeatTimer += dt;
         if (m_clientHeartbeatTimer >= kHeartbeatSendIntervalSec) {
@@ -536,6 +536,15 @@ void GomokuLanSession::update(float /*fallbackDt*/) {
             ByteWriter w;
             w.writeU64(m_myToken);
             sendPacketToHost(Msg::HeartbeatPing, w.take());
+        }
+        if (m_phase == SessionPhase::EnteringCountdown && m_enterCountdownSec > 0.0f) {
+            m_enterCountdownSec = std::max(0.0f, m_enterCountdownSec - dt);
+            ++m_revision;
+        } else if (m_phase == SessionPhase::InMatch &&
+                   m_matchView.startStage == MatchStartStage::Countdown &&
+                   m_matchView.startCountdownSec > 0.0f) {
+            m_matchView.startCountdownSec = std::max(0.0f, m_matchView.startCountdownSec - dt);
+            ++m_revision;
         }
         return;
     }
@@ -571,7 +580,42 @@ void GomokuLanSession::update(float /*fallbackDt*/) {
         }
         ++m_revision;
     } else if (m_phase == SessionPhase::InMatch) {
-        // 僅輪到的那一方倒數對局時間（各 5 分鐘）
+        // 開局同步階段 1：等待全體已連線玩家回應「總統套房場景載入完成」
+        if (m_matchStartStage == MatchStartStage::WaitingPlayers) {
+            hostCheckAllMatchScenesLoaded();
+            m_snapshotSyncAccum += dt;
+            if (m_snapshotSyncAccum >= 0.5f) {
+                m_snapshotSyncAccum = 0.0f;
+                hostBroadcastMatchSnapshot();
+            } else {
+                hostRebuildLocalMatchView();
+            }
+            ++m_revision;
+            return;
+        }
+
+        // 開局同步階段 2：全體載入完畢，執行 5 秒開局倒數計時，倒數歸零才開始正式遊戲循環
+        if (m_matchStartStage == MatchStartStage::Countdown) {
+            m_matchStartCountdownSec -= dt;
+            if (m_matchStartCountdownSec <= 0.0f) {
+                m_matchStartCountdownSec = 0.0f;
+                m_matchStartStage = MatchStartStage::Playing;
+                m_snapshotSyncAccum = 0.0f;
+                hostBroadcastMatchSnapshot();
+            } else {
+                m_snapshotSyncAccum += dt;
+                if (m_snapshotSyncAccum >= 0.2f) {
+                    m_snapshotSyncAccum = 0.0f;
+                    hostBroadcastMatchSnapshot();
+                } else {
+                    hostRebuildLocalMatchView();
+                }
+            }
+            ++m_revision;
+            return;
+        }
+
+        // 開局同步階段 3（Playing）：正式遊戲循環，僅輪到的那一方倒數對局時間（各 5 分鐘）
         const StoneColor turn = m_hostRules.getCurrentTurn();
         if (turn == StoneColor::Black) {
             m_blackTimeSec -= dt;
@@ -659,6 +703,7 @@ void GomokuLanSession::hostCheckHeartbeats() {
             }
             hostBroadcastRoomSnapshot();
         } else if (m_phase == SessionPhase::InMatch) {
+            hostCheckAllMatchScenesLoaded();
             hostBroadcastMatchSnapshot();
         }
         ++m_revision;
@@ -952,14 +997,62 @@ void GomokuLanSession::hostStartPresidentialMatch() {
     m_hostEndReason.clear();
     m_snapshotSyncAccum = 0.0f;
 
+    for (auto& [tok, p] : m_tokenTable) {
+        p.matchSceneLoaded = false;
+    }
+    m_matchStartStage = MatchStartStage::WaitingPlayers;
+    m_matchStartCountdownSec = 5.0f;
+
     m_phase = SessionPhase::InMatch;
-    m_statusMessage = "已進入總統套房對戰！";
+    m_statusMessage = "已進入總統套房，等待全體玩家載入場景...";
     hostBroadcastMatchSnapshot();
     ++m_revision;
 }
 
+void GomokuLanSession::hostCheckAllMatchScenesLoaded() {
+    if (!m_isHost || m_phase != SessionPhase::InMatch ||
+        m_matchStartStage != MatchStartStage::WaitingPlayers) {
+        return;
+    }
+
+    int connectedCount = 0;
+    int loadedCount = 0;
+    for (const auto& [tok, p] : m_tokenTable) {
+        if (!p.connected) continue;
+        ++connectedCount;
+        if (p.matchSceneLoaded) ++loadedCount;
+    }
+
+    if (connectedCount > 0 && loadedCount >= connectedCount) {
+        m_matchStartStage = MatchStartStage::Countdown;
+        m_matchStartCountdownSec = 5.0f;
+        m_snapshotSyncAccum = 0.0f;
+        m_statusMessage = "全體玩家已載入完成，5 秒後開始對局！";
+        hostBroadcastMatchSnapshot();
+        ++m_revision;
+    }
+}
+
+void GomokuLanSession::notifyMatchSceneLoaded() {
+    if (m_phase != SessionPhase::InMatch) return;
+    if (m_isHost) {
+        if (auto* self = findParticipantByToken(m_myToken)) {
+            self->matchSceneLoaded = true;
+        }
+        hostCheckAllMatchScenesLoaded();
+        hostBroadcastMatchSnapshot();
+        ++m_revision;
+    } else if (m_myToken != 0) {
+        ByteWriter w;
+        w.writeU64(m_myToken);
+        sendPacketToHost(Msg::MatchSceneLoaded, w.take());
+    }
+}
+
 void GomokuLanSession::castMoveVote(int row, int col) {
     if (m_phase != SessionPhase::InMatch) return;
+    if (m_isHost ? (m_matchStartStage != MatchStartStage::Playing)
+                 : (m_matchView.startStage != MatchStartStage::Playing)) return;
     if (row < 0 || row >= GomokuRules::kBoardSize || col < 0 || col >= GomokuRules::kBoardSize) return;
 
     if (m_isHost) {
@@ -989,6 +1082,8 @@ void GomokuLanSession::castMoveVote(int row, int col) {
 
 void GomokuLanSession::castLockInVote() {
     if (m_phase != SessionPhase::InMatch) return;
+    if (m_isHost ? (m_matchStartStage != MatchStartStage::Playing)
+                 : (m_matchView.startStage != MatchStartStage::Playing)) return;
     if (m_isHost) {
         auto* self = findParticipantByToken(m_myToken);
         if (!self || !self->connected) return;
@@ -1010,6 +1105,8 @@ void GomokuLanSession::castLockInVote() {
 
 void GomokuLanSession::castUndoVote() {
     if (m_phase != SessionPhase::InMatch) return;
+    if (m_isHost ? (m_matchStartStage != MatchStartStage::Playing)
+                 : (m_matchView.startStage != MatchStartStage::Playing)) return;
     if (m_isHost) {
         auto* self = findParticipantByToken(m_myToken);
         if (!self || !self->connected) return;
@@ -1032,6 +1129,8 @@ void GomokuLanSession::castUndoVote() {
 
 void GomokuLanSession::castSurrenderVote() {
     if (m_phase != SessionPhase::InMatch) return;
+    if (m_isHost ? (m_matchStartStage != MatchStartStage::Playing)
+                 : (m_matchView.startStage != MatchStartStage::Playing)) return;
     if (m_isHost) {
         auto* self = findParticipantByToken(m_myToken);
         if (!self || !self->connected) return;
@@ -1335,10 +1434,16 @@ void GomokuLanSession::hostRebuildLocalMatchView() {
     v.whiteUndoCount = m_whiteUndoCount;
     v.myRole = myRole;
     v.endReason = m_hostEndReason;
+    v.startStage = m_matchStartStage;
+    v.startCountdownSec = m_matchStartCountdownSec;
+    v.loadedPlayerCount = 0;
+    v.totalConnectedCount = 0;
 
     std::map<std::pair<int, int>, int> activeVoteMap;
     for (const auto& [tok, p] : m_tokenTable) {
         if (!p.connected) continue;
+        ++v.totalConnectedCount;
+        if (p.matchSceneLoaded) ++v.loadedPlayerCount;
         if (p.assignedRole == AssignedRole::Black) {
             ++v.blackOnlineCount;
             if (activeRole == AssignedRole::Black && m_moveVotes.contains(tok)) {
@@ -1463,6 +1568,10 @@ void GomokuLanSession::hostBroadcastMatchSnapshot() {
         w.writeU16(static_cast<uint16_t>(teamUndoVotes));
         w.writeU16(static_cast<uint16_t>(teamSurrenderVotes));
         w.writeString(m_hostEndReason);
+        w.writeU8(static_cast<uint8_t>(m_matchStartStage));
+        w.writeF32(m_matchStartCountdownSec);
+        w.writeU16(static_cast<uint16_t>(m_matchView.loadedPlayerCount));
+        w.writeU16(static_cast<uint16_t>(m_matchView.totalConnectedCount));
 
         sendPacketToPeer(target.peerId, Msg::MatchSnapshot, w.take());
     }
@@ -1503,6 +1612,7 @@ void GomokuLanSession::onPeerDisconnected(uint32_t peerId) {
             if (m_phase == SessionPhase::InRoom || m_phase == SessionPhase::EnteringCountdown) {
                 hostBroadcastRoomSnapshot();
             } else if (m_phase == SessionPhase::InMatch) {
+                hostCheckAllMatchScenesLoaded();
                 hostBroadcastMatchSnapshot();
             }
             ++m_revision;
@@ -1611,7 +1721,20 @@ void GomokuLanSession::onPacketReceived(uint32_t peerId, uint16_t msgType, const
                     }
                 }
             }
-        } else if (msgType == Msg::CastMoveVote && m_phase == SessionPhase::InMatch) {
+        } else if (msgType == Msg::MatchSceneLoaded && m_phase == SessionPhase::InMatch) {
+            uint64_t tok = 0;
+            if (r.readU64(tok)) {
+                if (auto* p = findParticipantByToken(tok)) {
+                    if (p->connected && !p->matchSceneLoaded) {
+                        p->matchSceneLoaded = true;
+                        hostCheckAllMatchScenesLoaded();
+                        hostBroadcastMatchSnapshot();
+                        ++m_revision;
+                    }
+                }
+            }
+        } else if (msgType == Msg::CastMoveVote && m_phase == SessionPhase::InMatch &&
+                   m_matchStartStage == MatchStartStage::Playing) {
             uint64_t tok = 0;
             uint8_t row = 0, col = 0;
             if (r.readU64(tok) && r.readU8(row) && r.readU8(col)) {
@@ -1634,7 +1757,8 @@ void GomokuLanSession::onPacketReceived(uint32_t peerId, uint16_t msgType, const
                     }
                 }
             }
-        } else if (msgType == Msg::CastLockInVote && m_phase == SessionPhase::InMatch) {
+        } else if (msgType == Msg::CastLockInVote && m_phase == SessionPhase::InMatch &&
+                   m_matchStartStage == MatchStartStage::Playing) {
             uint64_t tok = 0;
             if (r.readU64(tok)) {
                 if (auto* p = findParticipantByToken(tok)) {
@@ -1648,7 +1772,8 @@ void GomokuLanSession::onPacketReceived(uint32_t peerId, uint16_t msgType, const
                     }
                 }
             }
-        } else if (msgType == Msg::CastUndoVote && m_phase == SessionPhase::InMatch) {
+        } else if (msgType == Msg::CastUndoVote && m_phase == SessionPhase::InMatch &&
+                   m_matchStartStage == MatchStartStage::Playing) {
             uint64_t tok = 0;
             if (r.readU64(tok)) {
                 if (auto* p = findParticipantByToken(tok)) {
@@ -1663,7 +1788,8 @@ void GomokuLanSession::onPacketReceived(uint32_t peerId, uint16_t msgType, const
                     }
                 }
             }
-        } else if (msgType == Msg::CastSurrenderVote && m_phase == SessionPhase::InMatch) {
+        } else if (msgType == Msg::CastSurrenderVote && m_phase == SessionPhase::InMatch &&
+                   m_matchStartStage == MatchStartStage::Playing) {
             uint64_t tok = 0;
             if (r.readU64(tok)) {
                 if (auto* p = findParticipantByToken(tok)) {
@@ -1808,6 +1934,17 @@ void GomokuLanSession::handleClientMatchSnapshot(const std::vector<uint8_t>& pay
     v.myHasLockedIn = (hasLockedU8 != 0);
     v.myTeamUndoVotes = myUndo;
     v.myTeamSurrenderVotes = mySurr;
+
+    uint8_t startStageU8 = static_cast<uint8_t>(MatchStartStage::Playing);
+    float startCd = 0.0f;
+    uint16_t loadedCnt = 0, totalConnCnt = 0;
+    if (r.readU8(startStageU8) && r.readF32(startCd) &&
+        r.readU16(loadedCnt) && r.readU16(totalConnCnt)) {
+        v.startStage = static_cast<MatchStartStage>(startStageU8);
+        v.startCountdownSec = startCd;
+        v.loadedPlayerCount = loadedCnt;
+        v.totalConnectedCount = totalConnCnt;
+    }
 
     m_phase = static_cast<SessionPhase>(phaseU8);
     m_matchView = std::move(v);

@@ -52,6 +52,8 @@ struct GirigaraConfig {
     bool enableNetwork = true;
     bool enableDevTools = true;         // 內建開發者 Console 與系統設定視窗
     bool rebuildWindowOnResume = true;  // Android 切背景/鎖屏回來是否重建視窗（false = 保持無頭執行不恢復渲染）
+    SceneBackStackPolicy backStackPolicy = SceneBackStackPolicy::RebuildOnPop; // 返回堆疊策略（無頭模式自動強制 Disabled）
+    SceneTransitionConfig defaultTransition{}; // 場景轉場全域預設設定（預設關閉保持向下相容）
     InputKillSwitch inputKillSwitch{};  // 鍵盤/滑鼠/觸控/手把輸入源頭總開關
     void* nativeWindowHandle = nullptr; // Android ANativeWindow*（桌面端為 nullptr）
     void* androidAssetManager = nullptr; // Android AAssetManager*（桌面端為 nullptr）
@@ -121,6 +123,11 @@ public:
     }
 
     template <typename T, typename... Args>
+    void switchSceneWithTransition(const SceneTransitionConfig& cfg, Args&&... args) {
+        m_sceneManager->switchSceneWithTransition<T>(cfg, std::forward<Args>(args)...);
+    }
+
+    template <typename T, typename... Args>
     void pushScene(SceneStackRetention retention, bool keepUpdatingWhenSuspended, Args&&... args) {
         m_sceneManager->pushScene<T>(retention, keepUpdatingWhenSuspended, std::forward<Args>(args)...);
     }
@@ -131,12 +138,40 @@ public:
     }
 
     template <typename T, typename... Args>
+    void pushSceneWithTransition(const SceneTransitionConfig& cfg,
+                                 SceneStackRetention retention,
+                                 bool keepUpdatingWhenSuspended,
+                                 Args&&... args) {
+        m_sceneManager->pushSceneWithTransition<T>(cfg, retention, keepUpdatingWhenSuspended,
+                                                   std::forward<Args>(args)...);
+    }
+
+    template <typename T, typename... Args>
+    void pushSceneWithTransition(const SceneTransitionConfig& cfg, Args&&... args) {
+        m_sceneManager->pushSceneWithTransition<T>(cfg, std::forward<Args>(args)...);
+    }
+
+    template <typename T, typename... Args>
     void replaceTopScene(Args&&... args) {
         m_sceneManager->replaceTopScene<T>(std::forward<Args>(args)...);
     }
 
+    template <typename T, typename... Args>
+    void replaceTopSceneWithTransition(const SceneTransitionConfig& cfg, Args&&... args) {
+        m_sceneManager->replaceTopSceneWithTransition<T>(cfg, std::forward<Args>(args)...);
+    }
+
     bool popScene() {
         return m_sceneManager->popScene();
+    }
+
+    bool popScene(const SceneTransitionConfig& cfg) {
+        return m_sceneManager->popScene(cfg);
+    }
+
+    template <typename T, typename... Args>
+    void preloadInterstitialScene(const std::string& key, Args&&... args) {
+        m_sceneManager->preloadInterstitialScene<T>(key, std::forward<Args>(args)...);
     }
 
     // 核心子系統存取（給各個 main 進入點或測試程式直接呼叫）
@@ -183,10 +218,13 @@ protected:
     static void pollHostInputsAndNetwork(Girigara& host, int networkPollTimeoutMs = 0);
     static void waitHostForEventsOrWakeup(Girigara& host, double timeoutSeconds);
     static void stepHostLogic(Girigara& host, float dt);
-    static void renderHostWindows(Girigara& host);
+    static bool renderHostWindows(Girigara& host);
+    static bool syncHostWindowResize(Girigara& host, int& lastFbWidth, int& lastFbHeight);
     static bool consumeHostWakeup(Girigara& host) noexcept;
     static bool hasHostPendingUIWork(const Girigara& host) noexcept;
+    static bool isHostTransitioning(const Girigara& host) noexcept;
     static void runContinuousLoop(Girigara& host);
+    static void runContinuousLoopWhile(Girigara& host, const std::function<bool()>& keepRunning);
 
 private:
 #ifndef GIRIGARA_PURE_CLIENT
@@ -196,7 +234,7 @@ private:
 #ifndef GIRIGARA_SERVER
     void initGraphicalSubsystems();
     void initDevTools(float width, float height);
-    void runGraphicalLoop();
+    void runGraphicalLoop(const std::function<bool()>& extraContinuePred = nullptr);
 #endif
 
     void rebindAfterMove() noexcept;

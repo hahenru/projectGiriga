@@ -383,6 +383,21 @@ void GomokuSettingsScene::onEnter() {
 void GomokuSettingsScene::onExit() {
     *m_alive = false;
     m_keepScreenSwitch = nullptr;
+    m_creditsOverlay = nullptr;
+}
+
+bool GomokuSettingsScene::onBackNavigation(int phase, float /*progress*/, int /*swipeEdge*/) {
+    if (m_creditsOverlay && m_creditsOverlay->isVisible()) {
+        if (phase == static_cast<int>(BackNavigationPhase::Invoked)) {
+            if (auto* overlay = dynamic_cast<CreditsScrollOverlay*>(m_creditsOverlay)) {
+                overlay->close();
+            } else {
+                m_creditsOverlay->setVisible(false);
+            }
+        }
+        return true;
+    }
+    return false;
 }
 
 std::u32string GomokuSettingsScene::loadCreditsContent() const {
@@ -434,6 +449,10 @@ std::unique_ptr<UIContainer> GomokuSettingsScene::createUI() {
     }
     backArrowBtn->setOnClick([this, alive]() {
         if (!*alive) return;
+        if (m_manager.canPopScene()) {
+            m_manager.popScene();
+            return;
+        }
         if (m_returnTarget == GomokuReturnTarget::Board) {
             m_manager.switchScene<GomokuBoardScene>(m_appCtx, m_savedRules);
         } else {
@@ -475,6 +494,7 @@ std::unique_ptr<UIContainer> GomokuSettingsScene::createUI() {
 
     // 滿版文字滾動框（掛載於 root 最上層）
     auto* creditsOverlay = root->emplaceChild<CreditsScrollOverlay>(*m_ctx.resources, *m_ctx.eventBus);
+    m_creditsOverlay = creditsOverlay;
 
     // 外框左下角的可點擊純文字「致謝」（不使用按鈕）
     auto* creditsLink = card->emplaceChild<ClickableText>(

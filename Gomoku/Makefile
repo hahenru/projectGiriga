@@ -172,19 +172,31 @@ WIN_NAT_BIN_LDFLAGS = -mwindows -Wl,--subsystem,windows \
 .DEFAULT_GOAL := all
 
 # ==========================================
+# 編譯計數器：每次編譯對 count.txt 內的數字 +1，並同步至 assets/count.txt 供 PC/Android 讀取
+# ==========================================
+bump_build_count:
+ifneq ($(SKIP_BUMP_COUNT),1)
+ifeq ($(OS),Windows_NT)
+	@powershell -NoProfile -Command "$$p='count.txt'; $$n=0; if (Test-Path $$p) { [void][int]::TryParse((Get-Content $$p -Raw).Trim(), [ref]$$n) }; $$n++; Set-Content -Path $$p -Value $$n -NoNewline; Copy-Item -Force $$p '$(GAME_ASSETS_DIR)/count.txt'; Write-Host ('[BuildCount] count.txt -> ' + $$n)"
+else
+	@n=$$(cat count.txt 2>/dev/null | tr -dc '0-9'); n=$$(( $${n:-0} + 1 )); printf '%s' "$$n" > count.txt; cp -f count.txt $(GAME_ASSETS_DIR)/count.txt; echo "[BuildCount] count.txt -> $$n"
+endif
+endif
+
+# ==========================================
 # 全平台一次建置 (Linux: 全三平台 / Windows: Win64 原生 + Android APK)
 # ==========================================
-all:
+all: bump_build_count
 ifeq ($(OS),Windows_NT)
-	$(MAKE) win64-native
-	$(MAKE) android-apk
+	$(MAKE) SKIP_BUMP_COUNT=1 win64-native
+	$(MAKE) SKIP_BUMP_COUNT=1 android-apk
 	@echo "==> 已完成 Windows 原生與 Android 建置："
 	@echo "    - Windows EXE : $(WIN_NAT_BIN_TARGET)"
 	@echo "    - Android APK : $(ANDROID_APK_SIGNED)"
 else
-	$(MAKE) linux
-	$(MAKE) win64
-	$(MAKE) android-apk
+	$(MAKE) SKIP_BUMP_COUNT=1 linux
+	$(MAKE) SKIP_BUMP_COUNT=1 win64
+	$(MAKE) SKIP_BUMP_COUNT=1 android-apk
 	@echo "==> 已完成三平台建置："
 	@echo "    - Linux ELF   : $(LINUX_BIN_TARGET)"
 	@echo "    - Windows EXE : $(WIN_CROSS_BIN_TARGET)"
@@ -194,7 +206,7 @@ endif
 # ==========================================
 # Linux 建置目標
 # ==========================================
-linux: sync_engine_linux $(LINUX_LIB_TARGET) $(LINUX_BIN_TARGET) copy_runtime_linux
+linux: bump_build_count sync_engine_linux $(LINUX_LIB_TARGET) $(LINUX_BIN_TARGET) copy_runtime_linux
 
 sync_engine_linux:
 	$(MAKE) -C $(ENGINE_ROOT) linux-lib-fanchfe
@@ -220,7 +232,7 @@ copy_runtime_linux: sync_engine_linux
 # ==========================================
 # Android 建置目標 (API 33~36, arm64-v8a)
 # ==========================================
-android: check_android_env sync_engine_android $(ANDROID_LIB_TARGET)
+android: bump_build_count check_android_env sync_engine_android $(ANDROID_LIB_TARGET)
 
 .PHONY: sync_engine_android
 sync_engine_android:
@@ -297,7 +309,7 @@ endif
 # ==========================================
 # Windows 64-bit 交叉編譯目標 (-mwindows 純圖形視窗無小黑框)
 # ==========================================
-win64: sync_engine_win64 $(WIN_CROSS_LIB_TARGET) $(WIN_CROSS_BIN_TARGET) copy_runtime_win64
+win64: bump_build_count sync_engine_win64 $(WIN_CROSS_LIB_TARGET) $(WIN_CROSS_BIN_TARGET) copy_runtime_win64
 	@echo "==> 已完成 Windows 64-bit 圖形版（-mwindows 無小黑框）：$(WIN_CROSS_BIN_TARGET)"
 
 sync_engine_win64:
@@ -328,7 +340,7 @@ copy_runtime_win64: sync_engine_win64
 # ==========================================
 # Windows 64-bit 原生編譯目標 (MinGW-w64, -mwindows 無小黑框)
 # ==========================================
-win64-native: sync_engine_win64_native $(WIN_NAT_LIB_TARGET) $(WIN_NAT_BIN_TARGET) copy_runtime_win64_native
+win64-native: bump_build_count sync_engine_win64_native $(WIN_NAT_LIB_TARGET) $(WIN_NAT_BIN_TARGET) copy_runtime_win64_native
 	@echo "==> 已完成 Windows 64-bit 原生圖形版：$(WIN_NAT_BIN_TARGET)"
 
 sync_engine_win64_native:
@@ -380,4 +392,4 @@ endif
 
 -include $(DEPS)
 
-.PHONY: all linux win64 win64-native android android-apk sync_engine_linux sync_engine_win64 sync_engine_win64_native sync_engine_android check_android_env copy_runtime_linux copy_runtime_win64 copy_runtime_win64_native clean
+.PHONY: all bump_build_count linux win64 win64-native android android-apk sync_engine_linux sync_engine_win64 sync_engine_win64_native sync_engine_android check_android_env copy_runtime_linux copy_runtime_win64 copy_runtime_win64_native clean

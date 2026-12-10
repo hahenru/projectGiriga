@@ -173,16 +173,19 @@ void Until_the_Echo_Response::runLoop(Girigara& host) {
 
     // 進入事件阻塞模式時先繪製首幀，確保畫面立即呈現而非黑屏
     bool needsRedraw = true;
+    int lastFbW = 0;
+    int lastFbH = 0;
     uint64_t lastEventVersion = host.getEventBus().getEventVersion();
 
     while (shouldContinueLoop(host)) {
         pollHostInputsAndNetwork(host, 0);
 
+        const bool resized = syncHostWindowResize(host, lastFbW, lastFbH);
         const uint64_t currentEventVersion = host.getEventBus().getEventVersion();
         const bool wokeUp = consumeHostWakeup(host);
         const bool pendingUI = hasHostPendingUIWork(host);
 
-        if (needsRedraw || wokeUp || currentEventVersion != lastEventVersion ||
+        if (needsRedraw || resized || wokeUp || currentEventVersion != lastEventVersion ||
             host.getEventBus().hasQueuedEvents() || pendingUI) {
             lastEventVersion = currentEventVersion;
             needsRedraw = false;
@@ -193,7 +196,21 @@ void Until_the_Echo_Response::runLoop(Girigara& host) {
             dt = std::clamp(dt, 1.0f / 120.0f, 0.25f);
 
             stepHostLogic(host, dt);
-            renderHostWindows(host);
+            const bool rendered = renderHostWindows(host);
+
+            // 若轉場動畫啟動，暫時切入與 Loop_even_matter_what_happens 相同的連續幀率迴圈直到轉場結束，避免阻塞卡頓
+            if (isHostTransitioning(host) && shouldContinueLoop(host)) {
+                runContinuousLoopWhile(host, [&host]() { return isHostTransitioning(host); });
+                lastUpdate = clock::now();
+                needsRedraw = true;
+                continue;
+            }
+
+            // 若因視窗縮放導致 Swapchain 重建而略過該幀繪製，立即補畫一幀再休眠
+            if (!rendered && shouldContinueLoop(host)) {
+                needsRedraw = true;
+                continue;
+            }
 
             // 若剛完成場景切換（m_dyingSceneUI 尚在 0.25s 過渡生命期），短暫推進直到退場完畢再進入深層阻塞
             if (hasHostPendingUIWork(host) && shouldContinueLoop(host)) {

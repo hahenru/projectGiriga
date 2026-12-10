@@ -4,23 +4,51 @@
 #include <chrono>
 #include <future>
 
-SceneManager::SceneManager(CoreContext& ctx)
-    : m_ctx(ctx) {
-    bindBackNavigationEvent();
+SceneManager::SceneManager(CoreContext& ctx, SceneBackStackPolicy backStackPolicy)
+    : m_ctx(ctx),
+      m_backStackPolicy(backStackPolicy) {
+    if (m_backStackPolicy != SceneBackStackPolicy::Disabled) {
+        bindBackNavigationEvent();
+    }
 }
 
 SceneManager::~SceneManager() {
-    if (m_ctx.eventBus) {
-        m_ctx.eventBus->unsubscribeByOwner(getID());
-    }
+    unbindBackNavigationEvent();
+    m_queuedTransition.reset();
+    deactivateActiveInterstitialScene();
+    clearAllInterstitialScenesImmediate();
+    m_activeTransition = ActiveTransition{};
+    m_isTransitioningAtomic.store(false, std::memory_order_release);
     stopAndClearAllImmediate();
 }
 
+void SceneManager::setBackStackPolicy(SceneBackStackPolicy policy) {
+    if (m_backStackPolicy == policy) return;
+    m_backStackPolicy = policy;
+
+    if (policy == SceneBackStackPolicy::Disabled) {
+        unbindBackNavigationEvent();
+        // 僅清理返回堆疊中的暫存條目，保留當前運作中的主場景
+        for (auto& entry : m_sceneStack) {
+            destroySuspendedEntryImmediate(entry);
+        }
+        m_sceneStack.clear();
+    } else {
+        bindBackNavigationEvent();
+    }
+}
+
 void SceneManager::bindBackNavigationEvent() {
-    if (!m_ctx.eventBus) return;
+    if (!m_ctx.eventBus || m_backNavBound) return;
     // 第二順位（排在 UIManager subscribePriority 之後）：僅派發給目前堆疊最頂層場景
     m_ctx.eventBus->subscribe<BackNavigationEvent>([this](BackNavigationEvent& e) {
         if (e.isHandled || e.isBlocked) return;
+        if (m_backStackPolicy == SceneBackStackPolicy::Disabled) return;
+        if (isTransitioning()) {
+            e.isHandled = true;
+            e.isBlocked = true;
+            return;
+        }
 
         if (Scene* topScene = getCurrentScene()) {
             if (topScene->onBackNavigation(static_cast<int>(e.phase), e.progress, e.swipeEdge)) {
@@ -35,6 +63,278 @@ void SceneManager::bindBackNavigationEvent() {
             }
         }
     }, getID());
+    m_backNavBound = true;
+}
+
+void SceneManager::unbindBackNavigationEvent() {
+    if (m_ctx.eventBus && m_backNavBound) {
+        m_ctx.eventBus->unsubscribeByOwner(getID());
+    }
+    m_backNavBound = false;
+}
+
+float SceneManager::getTransitionLoadProgress() const noexcept {
+    if (!m_activeTransition.loadTracker) return 1.0f;
+    return m_activeTransition.loadTracker->getProgress();
+}
+
+TransitionLoadToken SceneManager::acquireTransitionLoadToken() {
+    if (!m_activeTransition.loadTracker) {
+        m_activeTransition.loadTracker = std::make_shared<TransitionLoadTracker>();
+    }
+    auto tracker = m_activeTransition.loadTracker;
+    tracker->pending.fetch_add(1, std::memory_order_acq_rel);
+    tracker->total.fetch_add(1, std::memory_order_acq_rel);
+    return TransitionLoadToken(std::move(tracker));
+}
+
+void SceneManager::unloadInterstitialScene(const std::string& key) {
+    std::lock_guard<std::mutex> lock(m_pendingMutex);
+    m_pendingOps.push_back([this, key]() {
+        auto it = m_interstitialScenes.find(key);
+        if (it == m_interstitialScenes.end()) return;
+        if (m_activeTransition.activeInterstitialSceneKey == key) {
+            deactivateActiveInterstitialScene();
+        }
+        if (it->second.scene) {
+            it->second.scene->onExit();
+        }
+        it->second.cachedUI.reset();
+        m_interstitialScenes.erase(it);
+    });
+}
+
+void SceneManager::registerPreloadedInterstitialImmediate(const std::string& key, std::unique_ptr<Scene> scene) {
+    if (!scene) return;
+    auto it = m_interstitialScenes.find(key);
+    if (it != m_interstitialScenes.end()) {
+        if (m_activeTransition.activeInterstitialSceneKey == key) {
+            deactivateActiveInterstitialScene();
+        }
+        if (it->second.scene) {
+            it->second.scene->onExit();
+        }
+        it->second.cachedUI.reset();
+    }
+
+    InterstitialSceneSlot slot;
+    slot.scene = std::move(scene);
+    slot.scene->onEnter();
+    slot.cachedUI = slot.scene->createUI();
+    slot.scene->onSuspend();
+    slot.active = false;
+    m_interstitialScenes[key] = std::move(slot);
+}
+
+void SceneManager::activateInterstitialSceneIfPresent(const std::string& key) {
+    if (key.empty()) return;
+    auto it = m_interstitialScenes.find(key);
+    if (it == m_interstitialScenes.end() || !it->second.scene) return;
+
+    it->second.active = true;
+    it->second.scene->onResume();
+    m_activeTransition.activeInterstitialSceneKey = key;
+
+    if (m_ctx.eventBus) {
+        m_ctx.eventBus->publish(InterstitialUIChangedEvent{std::move(it->second.cachedUI), nullptr});
+    }
+}
+
+void SceneManager::deactivateActiveInterstitialScene() {
+    if (m_activeTransition.activeInterstitialSceneKey.empty()) return;
+    const std::string key = std::move(m_activeTransition.activeInterstitialSceneKey);
+    m_activeTransition.activeInterstitialSceneKey.clear();
+
+    auto it = m_interstitialScenes.find(key);
+    if (it == m_interstitialScenes.end()) return;
+
+    if (m_ctx.eventBus) {
+        m_ctx.eventBus->publish(InterstitialUIChangedEvent{nullptr, &it->second.cachedUI});
+    }
+    if (it->second.scene) {
+        it->second.scene->onSuspend();
+    }
+    it->second.active = false;
+}
+
+void SceneManager::clearAllInterstitialScenesImmediate() {
+    for (auto& [key, slot] : m_interstitialScenes) {
+        if (slot.scene) {
+            slot.scene->onExit();
+        }
+        slot.cachedUI.reset();
+    }
+    m_interstitialScenes.clear();
+}
+
+void SceneManager::enqueueTransitionOrCommit(const SceneTransitionConfig& cfg, MoveOnlyTask commitAction) {
+    std::lock_guard<std::mutex> lock(m_pendingMutex);
+    m_pendingOps.push_back([this, cfg, commit = std::move(commitAction)]() mutable {
+        // 無頭伺服器（無 UI）、未啟用轉場、即時模式、或啟動首個場景（尚無舊場景）時直接執行
+        if (!cfg.enabled || cfg.mode == TransitionMode::Instant || m_primarySceneId == 0) {
+            if (commit) commit();
+            return;
+        }
+
+        if (m_activeTransition.phase != TransitionPhase::None) {
+            m_queuedTransition = PendingTransitionRequest{cfg, std::move(commit)};
+            return;
+        }
+
+        beginTransitionImmediate(cfg, std::move(commit));
+    });
+}
+
+void SceneManager::beginTransitionImmediate(SceneTransitionConfig cfg, MoveOnlyTask commitAction) {
+    m_activeTransition = ActiveTransition{};
+    m_activeTransition.config = std::move(cfg);
+    m_activeTransition.commitAction = std::move(commitAction);
+    m_activeTransition.phase = TransitionPhase::OutToCover;
+    m_activeTransition.phaseElapsed = 0.0f;
+    m_activeTransition.committed = false;
+    m_activeTransition.interstitialActive = false;
+    m_activeTransition.loadTracker = std::make_shared<TransitionLoadTracker>();
+
+    m_isTransitioningAtomic.store(true, std::memory_order_release);
+
+    if (Scene* current = getCurrentScene()) {
+        current->onTransitionOutStart();
+    }
+
+    publishTransitionState(0.0f);
+}
+
+void SceneManager::executeCommitForActiveTransition() {
+    if (m_activeTransition.committed) return;
+    m_activeTransition.committed = true;
+
+    m_silentDisposeOldUI = true;
+    if (m_activeTransition.commitAction) {
+        auto action = std::move(m_activeTransition.commitAction);
+        action();
+    }
+    m_silentDisposeOldUI = false;
+}
+
+void SceneManager::publishTransitionState(float progress) {
+    if (!m_ctx.eventBus) return;
+    const bool active = (m_activeTransition.phase != TransitionPhase::None);
+    const float loadProg = getTransitionLoadProgress();
+    m_ctx.eventBus->publish(SceneTransitionStateEvent{
+        active,
+        m_activeTransition.phase,
+        progress,
+        loadProg,
+        active ? m_activeTransition.config.rendererKey : std::string{},
+        active ? m_activeTransition.config.interstitialKey : std::string{},
+        m_activeTransition.interstitialActive
+    });
+}
+
+void SceneManager::stepTransition(float rawDt) {
+    if (m_activeTransition.phase == TransitionPhase::None) return;
+
+    const auto& cfg = m_activeTransition.config;
+    float progress = 0.0f;
+
+    switch (m_activeTransition.phase) {
+        case TransitionPhase::OutToCover: {
+            m_activeTransition.phaseElapsed += rawDt;
+            const float dur = std::max(0.0f, cfg.outDuration);
+            progress = (dur <= 0.0f) ? 1.0f : std::clamp(m_activeTransition.phaseElapsed / dur, 0.0f, 1.0f);
+
+            if (progress >= 1.0f) {
+                if (cfg.mode == TransitionMode::SinglePass) {
+                    executeCommitForActiveTransition();
+                    m_activeTransition.phase = TransitionPhase::InToReveal;
+                    m_activeTransition.phaseElapsed = 0.0f;
+                    progress = 0.0f;
+                } else {
+                    activateInterstitialSceneIfPresent(cfg.interstitialKey);
+                    m_activeTransition.interstitialActive = true;
+                    m_activeTransition.phase = TransitionPhase::InterstitialIn;
+                    m_activeTransition.phaseElapsed = 0.0f;
+                    progress = 0.0f;
+                }
+            }
+            break;
+        }
+
+        case TransitionPhase::InterstitialIn: {
+            m_activeTransition.phaseElapsed += rawDt;
+            const float dur = std::max(0.0f, cfg.interstitialInDuration);
+            progress = (dur <= 0.0f) ? 1.0f : std::clamp(m_activeTransition.phaseElapsed / dur, 0.0f, 1.0f);
+
+            if (progress >= 1.0f) {
+                m_activeTransition.phase = TransitionPhase::InterstitialHold;
+                m_activeTransition.phaseElapsed = 0.0f;
+                // 過場畫面已完整覆蓋，在此建構並進入目標場景（允許目標場景 onEnter 領取背景載入票券）
+                executeCommitForActiveTransition();
+                progress = getTransitionLoadProgress();
+            }
+            break;
+        }
+
+        case TransitionPhase::InterstitialHold: {
+            m_activeTransition.phaseElapsed += rawDt;
+            const float minHold = std::max(0.0f, cfg.minInterstitialDuration);
+            const bool allLoaded = (!m_activeTransition.loadTracker || m_activeTransition.loadTracker->isAllLoaded());
+            progress = getTransitionLoadProgress();
+
+            if (m_activeTransition.phaseElapsed >= minHold && allLoaded) {
+                m_activeTransition.phase = TransitionPhase::InterstitialOut;
+                m_activeTransition.phaseElapsed = 0.0f;
+                progress = 0.0f;
+            }
+            break;
+        }
+
+        case TransitionPhase::InterstitialOut: {
+            m_activeTransition.phaseElapsed += rawDt;
+            const float dur = std::max(0.0f, cfg.interstitialOutDuration);
+            progress = (dur <= 0.0f) ? 1.0f : std::clamp(m_activeTransition.phaseElapsed / dur, 0.0f, 1.0f);
+
+            if (progress >= 1.0f) {
+                deactivateActiveInterstitialScene();
+                m_activeTransition.interstitialActive = false;
+                m_activeTransition.phase = TransitionPhase::InToReveal;
+                m_activeTransition.phaseElapsed = 0.0f;
+                progress = 0.0f;
+            }
+            break;
+        }
+
+        case TransitionPhase::InToReveal: {
+            m_activeTransition.phaseElapsed += rawDt;
+            const float dur = std::max(0.0f, cfg.inDuration);
+            progress = (dur <= 0.0f) ? 1.0f : std::clamp(m_activeTransition.phaseElapsed / dur, 0.0f, 1.0f);
+
+            if (progress >= 1.0f) {
+                m_activeTransition.phase = TransitionPhase::None;
+                m_activeTransition.interstitialActive = false;
+                m_activeTransition.loadTracker.reset();
+                m_isTransitioningAtomic.store(false, std::memory_order_release);
+                publishTransitionState(1.0f);
+
+                if (Scene* current = getCurrentScene()) {
+                    current->onTransitionInComplete();
+                }
+
+                if (m_queuedTransition.has_value()) {
+                    auto nextReq = std::move(*m_queuedTransition);
+                    m_queuedTransition.reset();
+                    beginTransitionImmediate(std::move(nextReq.config), std::move(nextReq.commitAction));
+                }
+                return;
+            }
+            break;
+        }
+
+        case TransitionPhase::None:
+            return;
+    }
+
+    publishTransitionState(progress);
 }
 
 void SceneManager::unmountScene(SceneID id) {
@@ -168,10 +468,10 @@ void SceneManager::destroySuspendedEntryImmediate(SceneStackEntry& entry) {
     entry.suspendedUI.reset();
 }
 
-std::unique_ptr<UIContainer>* SceneManager::suspendOrDestroyCurrentTopImmediate() {
+bool SceneManager::suspendOrDestroyCurrentTopImmediate() {
     if (m_sceneStack.empty()) {
         destroyCurrentPrimaryImmediate();
-        return nullptr;
+        return false;
     }
 
     SceneStackEntry& top = m_sceneStack.back();
@@ -201,11 +501,11 @@ std::unique_ptr<UIContainer>* SceneManager::suspendOrDestroyCurrentTopImmediate(
         if (extractedSlot) {
             top.suspendedSlot = std::move(extractedSlot);
         }
-        return &top.suspendedUI;
+        return true;
     }
 
     destroyCurrentPrimaryImmediate();
-    return nullptr;
+    return false;
 }
 
 void SceneManager::activateNewPrimaryImmediate(SceneID newId, std::string tag,
@@ -223,7 +523,7 @@ void SceneManager::activateNewPrimaryImmediate(SceneID newId, std::string tag,
     if (m_ctx.eventBus) {
         auto ui = slot->scene->createUI();
         if (ui || outSuspendedUI != nullptr) {
-            m_ctx.eventBus->publish(SceneUIChangedEvent{std::move(ui), outSuspendedUI});
+            m_ctx.eventBus->publish(SceneUIChangedEvent{std::move(ui), outSuspendedUI, m_silentDisposeOldUI});
         }
     }
 
@@ -252,7 +552,11 @@ void SceneManager::restoreTopStackEntryImmediate() {
             rawScene->onResume();
         }
         if (m_ctx.eventBus) {
-            m_ctx.eventBus->publish(SceneUIChangedEvent{std::move(top.suspendedUI)});
+            auto restoredUI = std::move(top.suspendedUI);
+            if (!restoredUI && rawScene) {
+                restoredUI = rawScene->createUI();
+            }
+            m_ctx.eventBus->publish(SceneUIChangedEvent{std::move(restoredUI), nullptr, m_silentDisposeOldUI});
         }
         return;
     }
@@ -275,7 +579,11 @@ void SceneManager::restoreTopStackEntryImmediate() {
             rawScene->onResume();
         }
         if (m_ctx.eventBus) {
-            m_ctx.eventBus->publish(SceneUIChangedEvent{std::move(top.suspendedUI)});
+            auto restoredUI = std::move(top.suspendedUI);
+            if (!restoredUI && rawScene) {
+                restoredUI = rawScene->createUI();
+            }
+            m_ctx.eventBus->publish(SceneUIChangedEvent{std::move(restoredUI), nullptr, m_silentDisposeOldUI});
         }
         return;
     }
@@ -311,22 +619,26 @@ void SceneManager::enforceMaxStackDepthImmediate() {
 }
 
 bool SceneManager::popScene() {
-    if (m_sceneStack.size() <= 1) {
+    return popScene(m_defaultTransition);
+}
+
+bool SceneManager::popScene(const SceneTransitionConfig& transitionCfg) {
+    if (!canPopScene()) {
         return false;
     }
-    std::lock_guard<std::mutex> lock(m_pendingMutex);
-    m_pendingOps.push_back([this]() {
-        if (m_sceneStack.size() <= 1) return;
+    MoveOnlyTask commitAction = [this]() {
+        if (!canPopScene()) return;
         destroyCurrentPrimaryImmediate();
         destroySuspendedEntryImmediate(m_sceneStack.back());
         m_sceneStack.pop_back();
         restoreTopStackEntryImmediate();
-    });
+    };
+    enqueueTransitionOrCommit(transitionCfg, std::move(commitAction));
     return true;
 }
 
 bool SceneManager::canPopScene() const noexcept {
-    return m_sceneStack.size() > 1;
+    return m_backStackPolicy != SceneBackStackPolicy::Disabled && m_sceneStack.size() > 1;
 }
 
 std::size_t SceneManager::getBackStackDepth() const noexcept {
@@ -397,7 +709,24 @@ void SceneManager::update(float rawDt) {
     // 1. 先在安全點套用掛載/卸載/切換操作
     applyPendingOperations();
 
-    // 2. 收集本幀需要更新的 MainThread 與 ThreadPoolTask 場景
+    // 2. 推進轉場狀態機（若啟用轉場）
+    stepTransition(rawDt);
+
+    // 2b. 若有預載過場場景正在顯示，獨立推進其邏輯（不碰 m_sceneStack）
+    if (m_activeTransition.interstitialActive && !m_activeTransition.activeInterstitialSceneKey.empty()) {
+        auto it = m_interstitialScenes.find(m_activeTransition.activeInterstitialSceneKey);
+        if (it != m_interstitialScenes.end() && it->second.active && it->second.scene) {
+            it->second.scene->drainNetMessages();
+            it->second.scene->getClock().advance(rawDt);
+            it->second.scene->update(it->second.scene->getClock());
+        }
+    }
+
+    const bool freezePrimaryDuringFadeOut =
+        (m_activeTransition.phase == TransitionPhase::OutToCover &&
+         m_activeTransition.config.oldSceneUpdatePolicy == TransitionUpdatePolicy::FreezeOld);
+
+    // 3. 收集本幀需要更新的 MainThread 與 ThreadPoolTask 場景
     std::vector<SceneSlot*> mainThreadSlots;
     std::vector<SceneSlot*> poolSlots;
 
@@ -405,6 +734,9 @@ void SceneManager::update(float rawDt) {
         std::lock_guard<std::mutex> scenesLock(m_scenesMutex);
         for (auto& slot : m_scenes) {
             if (!slot || !slot->active) continue;
+            if (freezePrimaryDuringFadeOut && slot->id == m_primarySceneId) {
+                continue;
+            }
             if (slot->execMode == SceneExecutionMode::MainThread) {
                 mainThreadSlots.push_back(slot.get());
             } else if (slot->execMode == SceneExecutionMode::ThreadPoolTask) {
@@ -414,7 +746,7 @@ void SceneManager::update(float rawDt) {
         }
     }
 
-    // 3. 將 ThreadPoolTask 場景派發給執行緒池並行運算
+    // 4. 將 ThreadPoolTask 場景派發給執行緒池並行運算
     std::vector<std::future<void>> futures;
     if (!poolSlots.empty() && m_ctx.threadPool) {
         futures.reserve(poolSlots.size());
@@ -429,12 +761,12 @@ void SceneManager::update(float rawDt) {
         }
     }
 
-    // 4. 同時在主執行緒推進 MainThread 場景（如主選單 / UI 互動場景）
+    // 5. 同時在主執行緒推進 MainThread 場景（如主選單 / UI 互動場景）
     for (SceneSlot* slot : mainThreadSlots) {
         stepSlot(*slot, rawDt);
     }
 
-    // 5. 等待本幀所有 ThreadPool 場景步進完成
+    // 6. 等待本幀所有 ThreadPool 場景步進完成
     for (auto& fut : futures) {
         fut.get();
     }
