@@ -1,5 +1,7 @@
 #include <Scene/SceneManager.h>
+#ifndef GIRIGARA_SERVER
 #include <UI/UIContainer.h>
+#endif
 #include <algorithm>
 #include <chrono>
 #include <future>
@@ -99,7 +101,9 @@ void SceneManager::unloadInterstitialScene(const std::string& key) {
         if (it->second.scene) {
             it->second.scene->onExit();
         }
+#ifndef GIRIGARA_SERVER
         it->second.cachedUI.reset();
+#endif
         m_interstitialScenes.erase(it);
     });
 }
@@ -114,13 +118,17 @@ void SceneManager::registerPreloadedInterstitialImmediate(const std::string& key
         if (it->second.scene) {
             it->second.scene->onExit();
         }
+#ifndef GIRIGARA_SERVER
         it->second.cachedUI.reset();
+#endif
     }
 
     InterstitialSceneSlot slot;
     slot.scene = std::move(scene);
     slot.scene->onEnter();
+#ifndef GIRIGARA_SERVER
     slot.cachedUI = slot.scene->createUI();
+#endif
     slot.scene->onSuspend();
     slot.active = false;
     m_interstitialScenes[key] = std::move(slot);
@@ -135,9 +143,11 @@ void SceneManager::activateInterstitialSceneIfPresent(const std::string& key) {
     it->second.scene->onResume();
     m_activeTransition.activeInterstitialSceneKey = key;
 
+#ifndef GIRIGARA_SERVER
     if (m_ctx.eventBus) {
         m_ctx.eventBus->publish(InterstitialUIChangedEvent{std::move(it->second.cachedUI), nullptr});
     }
+#endif
 }
 
 void SceneManager::deactivateActiveInterstitialScene() {
@@ -148,9 +158,11 @@ void SceneManager::deactivateActiveInterstitialScene() {
     auto it = m_interstitialScenes.find(key);
     if (it == m_interstitialScenes.end()) return;
 
+#ifndef GIRIGARA_SERVER
     if (m_ctx.eventBus) {
         m_ctx.eventBus->publish(InterstitialUIChangedEvent{nullptr, &it->second.cachedUI});
     }
+#endif
     if (it->second.scene) {
         it->second.scene->onSuspend();
     }
@@ -162,7 +174,9 @@ void SceneManager::clearAllInterstitialScenesImmediate() {
         if (slot.scene) {
             slot.scene->onExit();
         }
+#ifndef GIRIGARA_SERVER
         slot.cachedUI.reset();
+#endif
     }
     m_interstitialScenes.clear();
 }
@@ -386,7 +400,9 @@ void SceneManager::stopAndClearAllImmediate() {
         if (entry.suspendedSlot) {
             oldScenes.push_back(std::move(entry.suspendedSlot));
         }
+#ifndef GIRIGARA_SERVER
         entry.suspendedUI.reset();
+#endif
     }
     m_sceneStack.clear();
 
@@ -465,7 +481,9 @@ void SceneManager::destroySuspendedEntryImmediate(SceneStackEntry& entry) {
             }
         }
     }
+#ifndef GIRIGARA_SERVER
     entry.suspendedUI.reset();
+#endif
 }
 
 bool SceneManager::suspendOrDestroyCurrentTopImmediate() {
@@ -520,12 +538,16 @@ void SceneManager::activateNewPrimaryImmediate(SceneID newId, std::string tag,
 
     slot->scene->onEnter();
 
+#ifndef GIRIGARA_SERVER
     if (m_ctx.eventBus) {
         auto ui = slot->scene->createUI();
         if (ui || outSuspendedUI != nullptr) {
             m_ctx.eventBus->publish(SceneUIChangedEvent{std::move(ui), outSuspendedUI, m_silentDisposeOldUI});
         }
     }
+#else
+    (void)outSuspendedUI;
+#endif
 
     std::lock_guard<std::mutex> scenesLock(m_scenesMutex);
     m_primarySceneId = newId;
@@ -551,6 +573,7 @@ void SceneManager::restoreTopStackEntryImmediate() {
         if (rawScene) {
             rawScene->onResume();
         }
+#ifndef GIRIGARA_SERVER
         if (m_ctx.eventBus) {
             auto restoredUI = std::move(top.suspendedUI);
             if (!restoredUI && rawScene) {
@@ -558,6 +581,7 @@ void SceneManager::restoreTopStackEntryImmediate() {
             }
             m_ctx.eventBus->publish(SceneUIChangedEvent{std::move(restoredUI), nullptr, m_silentDisposeOldUI});
         }
+#endif
         return;
     }
 
@@ -578,6 +602,7 @@ void SceneManager::restoreTopStackEntryImmediate() {
         if (rawScene) {
             rawScene->onResume();
         }
+#ifndef GIRIGARA_SERVER
         if (m_ctx.eventBus) {
             auto restoredUI = std::move(top.suspendedUI);
             if (!restoredUI && rawScene) {
@@ -585,6 +610,7 @@ void SceneManager::restoreTopStackEntryImmediate() {
             }
             m_ctx.eventBus->publish(SceneUIChangedEvent{std::move(restoredUI), nullptr, m_silentDisposeOldUI});
         }
+#endif
         return;
     }
 

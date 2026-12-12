@@ -631,20 +631,27 @@ namespace {
                 return false;
             }
 
-            // 4. 若提供血統書，讀取並驗證 MAGIC / VERSION，擷取 Proof-of-Rotation Payload（跳過 4-byte MAGIC）
+            // 4. 若提供血統書，讀取並驗證 MAGIC / VERSION，擷取 length-prefixed Proof-of-Rotation Struct
             std::vector<std::uint8_t> proofOfRotationPayload;
             if (!lineagePath.empty()) {
                 std::vector<std::uint8_t> lineageBytes;
                 if (!readWholeFile(lineagePath, lineageBytes)) {
                     return false;
                 }
-                if (lineageBytes.size() < 8U ||
+                if (lineageBytes.size() < 12U ||
                     readUint32LE(lineageBytes.data()) != kLineageMagic ||
                     readUint32LE(lineageBytes.data() + 4U) != kLineageVersion) {
                     std::cerr << "[Error] Invalid Android SigningCertificateLineage file: " << lineagePath << "\n";
                     return false;
                 }
-                proofOfRotationPayload.assign(lineageBytes.begin() + 4, lineageBytes.end());
+                const std::uint32_t porLen = readUint32LE(lineageBytes.data() + 8U);
+                if (porLen < 4U || static_cast<std::size_t>(12U + porLen) > lineageBytes.size()) {
+                    std::cerr << "[Error] Truncated Android SigningCertificateLineage payload: " << lineagePath << "\n";
+                    return false;
+                }
+                proofOfRotationPayload.assign(
+                    lineageBytes.begin() + 12,
+                    lineageBytes.begin() + static_cast<std::ptrdiff_t>(12U + porLen));
             }
 
             // 5. 組裝 APK Signature Scheme v3 Signer（嚴格僅建構 v3，不建構 v2）
@@ -777,11 +784,11 @@ namespace {
                 keyCerts.push_back(std::move(kc));
             }
 
-            // Android SigningCertificateLineage File Format:
-            // [uint32_le MAGIC = 0x3eff39d1][uint32_le VERSION = 1][len-prefixed node_0][len-prefixed node_1]...
-            std::vector<std::uint8_t> lineageBlob;
-            appendUint32LE(lineageBlob, kLineageMagic);
-            appendUint32LE(lineageBlob, kLineageVersion);
+            // Android SigningCertificateLineage File Format (AOSP SigningCertificateLineage.java):
+            // [uint32_le MAGIC = 0x3eff39d1][uint32_le FILE_VERSION = 1]
+            // [uint32_le porStructLen][uint32_le POR_VERSION = 1][len-prefixed node_0][len-prefixed node_1]...
+            std::vector<std::uint8_t> porStruct;
+            appendUint32LE(porStruct, kLineageVersion);
 
             for (std::size_t i = 0; i < count; ++i) {
                 std::vector<std::uint8_t> certDer;
@@ -814,8 +821,13 @@ namespace {
                 appendUint32LE(nodeBytes, nextSigAlg);
                 appendLengthPrefixedVec(nodeBytes, sigBytes);
 
-                appendLengthPrefixedVec(lineageBlob, nodeBytes);
+                appendLengthPrefixedVec(porStruct, nodeBytes);
             }
+
+            std::vector<std::uint8_t> lineageBlob;
+            appendUint32LE(lineageBlob, kLineageMagic);
+            appendUint32LE(lineageBlob, kLineageVersion);
+            appendLengthPrefixedVec(lineageBlob, porStruct);
 
             return writeWholeFile(outputLineagePath, lineageBlob);
         }
@@ -1332,8 +1344,8 @@ int main(int argc, char* argv[]) {
         .notBeforeEpoch   = 1767225600,
         .validDays        = 10000,
         .countryCode      = "TW",
-        .organization     = reinterpret_cast<const char*>(u8"吉里加拉開發實驗室"),
-        .commonName       = reinterpret_cast<const char*>(u8"本機開發測試憑證 🛠️"),
+        .organization     = reinterpret_cast<const char*>(u8"ぎりがら研究組"),
+        .commonName       = reinterpret_cast<const char*>(u8"現場開發觀察憑證🛠️"),
         .saltPrefix       = "Girigara-Sunday-Dev::v1"
     };
 
@@ -1348,8 +1360,8 @@ int main(int argc, char* argv[]) {
         .notBeforeEpoch   = 1767225600,
         .validDays        = 10000,
         .countryCode      = "TW",
-        .organization     = reinterpret_cast<const char*>(u8"ProjectGirigara 專案組"),
-        .commonName       = reinterpret_cast<const char*>(u8"Hahenru 正式發布憑證 🚀"),
+        .organization     = reinterpret_cast<const char*>(u8"宏偉廣告社軟體分發專案"),
+        .commonName       = reinterpret_cast<const char*>(u8"有限使用許可憑證🔐"),
         .saltPrefix       = "Girigara-Tuesday-Release::v1"
     };
 

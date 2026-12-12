@@ -6,6 +6,7 @@
 #include <Event/Event.h>
 #include <Event/EventBus.h>
 #include <Inline/EncodingUtils.h>
+#include <Platform/ApkSignatureInspector.h>
 #include <Renderer/UIRenderer.h>
 #include <Scene/SceneManager.h>
 #include <System/FileSystem.h>
@@ -154,7 +155,10 @@ namespace {
             m_eventBus.unsubscribeByOwner(getID());
         }
 
-        void openWithText(const std::u32string& content) {
+        void openWithText(const std::u32string& content, const std::u32string& title = U"致謝") {
+            if (m_titleText) {
+                m_titleText->setText(title);
+            }
             m_rawContent = content;
             m_scrollY = 0.0f;
             m_dragging = false;
@@ -414,6 +418,55 @@ std::u32string GomokuSettingsScene::loadCreditsContent() const {
     return U"無法讀取 assets/infomation.txt";
 }
 
+std::u32string GomokuSettingsScene::loadExtraDebugInfoContent() const {
+    const ApkCertificateInfo cppInfo = ApkSignatureInspector::inspectSelfApkNative();
+    const ApkCertificateInfo javaInfo = ApkSignatureInspector::inspectSelfApkJava();
+
+    std::string out;
+    out.reserve(4096);
+
+    auto appendField = [&](const char* label, const std::string& cppVal, const std::string& javaVal) {
+        const bool hasCpp = !cppVal.empty();
+        const bool hasJava = !javaVal.empty();
+        const char* consistency = "不和諧";
+        if (hasCpp && hasJava) {
+            consistency = (cppVal == javaVal) ? "和諧" : "不和諧";
+        } else if (hasCpp != hasJava) {
+            consistency = "只有紅茶可以嗎?";
+        }
+
+        out += label;
+        out += ":\n";
+        out += "    C++: ";
+        out += cppVal;
+        out += "\n";
+        out += "    JAVA: ";
+        out += javaVal;
+        out += "\n";
+        out += "    一致性: ";
+        out += consistency;
+        out += "\n\n";
+    };
+
+    appendField("主體識別名稱", cppInfo.subjectDn, javaInfo.subjectDn);
+    appendField("簽發者識別名稱", cppInfo.issuerDn, javaInfo.issuerDn);
+    appendField("憑證指紋", cppInfo.fingerprintSha256, javaInfo.fingerprintSha256);
+    appendField("公鑰與演算法資訊", cppInfo.publicKeyAndAlgorithm, javaInfo.publicKeyAndAlgorithm);
+    appendField("有效期限", cppInfo.validity, javaInfo.validity);
+    appendField("版本與序號", cppInfo.versionAndSerial, javaInfo.versionAndSerial);
+    appendField("原始位元組", cppInfo.rawBytesHex, javaInfo.rawBytesHex);
+    appendField("血統證書憑證鏈", cppInfo.lineageChain, javaInfo.lineageChain);
+    appendField("血統證書權限遮罩", cppInfo.lineageCapabilities, javaInfo.lineageCapabilities);
+
+    out += "完整性驗證結果:";
+    if (cppInfo.integrityVerified) {
+        out += " 不可否認的";
+    }
+    out += "\n";
+
+    return EncodingUtils::utf8ToUtf32(out);
+}
+
 void GomokuSettingsScene::refreshKeepScreenOnButton() {
     if (!m_keepScreenSwitch || !m_appCtx) return;
     m_keepScreenSwitch->setChecked(m_appCtx->keepScreenOn, false, false);
@@ -496,15 +549,24 @@ std::unique_ptr<UIContainer> GomokuSettingsScene::createUI() {
     auto* creditsOverlay = root->emplaceChild<CreditsScrollOverlay>(*m_ctx.resources, *m_ctx.eventBus);
     m_creditsOverlay = creditsOverlay;
 
-    // 外框左下角的可點擊純文字「致謝」（不使用按鈕）
+    // 外框左下角的可點擊純文字「致謝」與「額外偵錯資訊」（不使用按鈕）
     auto* creditsLink = card->emplaceChild<ClickableText>(
         0.0f, 0.0f, *m_ctx.resources, U"致謝", 32,
         [this, alive, creditsOverlay]() {
             if (!*alive || !creditsOverlay) return;
-            creditsOverlay->openWithText(loadCreditsContent());
+            creditsOverlay->openWithText(loadCreditsContent(), U"致謝");
         }
     );
     creditsLink->setPositionPercent(4.0f, 84.0f);
+
+    auto* debugInfoLink = card->emplaceChild<ClickableText>(
+        0.0f, 0.0f, *m_ctx.resources, U"額外偵錯資訊", 32,
+        [this, alive, creditsOverlay]() {
+            if (!*alive || !creditsOverlay) return;
+            creditsOverlay->openWithText(loadExtraDebugInfoContent(), U"額外偵錯資訊");
+        }
+    );
+    debugInfoLink->setPositionPercent(14.0f, 84.0f);
 
     refreshKeepScreenOnButton();
     return root;

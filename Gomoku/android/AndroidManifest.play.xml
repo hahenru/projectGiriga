@@ -2,8 +2,8 @@
 <!-- Google Play 發行版 Manifest（無 <queries>，僅走標準 System.loadLibrary 載入流程） -->
 <manifest xmlns:android="http://schemas.android.com/apk/res/android"
     package="com.hahenru.gomoku"
-    android:versionCode="1"
-    android:versionName="0.1.0">
+    android:versionCode="2"
+    android:versionName="0.1.5">
 
     <!-- 最低 Android 13 (API 33)，目標 Android 16 (API 36) -->
     <uses-sdk

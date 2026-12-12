@@ -92,7 +92,7 @@ else
 	@cp -f $(ANDROID_LIBCPP_SO) $(ANDROID_PROVIDER_STAGE)/lib/$(ANDROID_ABI)/
 endif
 	javac --release 11 -cp "$(ANDROID_PLATFORM)" -d $(ANDROID_PROVIDER_JAVA_CLASSES) \
-		platform/android/GirigaraActivity.java
+		$(wildcard platform/android/*.java)
 	$(ANDROID_D8) --min-api $(ANDROID_API_MIN) --lib "$(ANDROID_PLATFORM)" \
 		--output $(ANDROID_PROVIDER_STAGE) \
 		$(ANDROID_PROVIDER_JAVA_CLASSES)/com/hahenru/girigara/*.class

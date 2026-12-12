@@ -52,7 +52,9 @@ struct SceneStackEntry {
     std::function<std::unique_ptr<Scene>()> factory;
     std::unique_ptr<SceneSlot> suspendedSlot;
     SceneID suspendedSceneId = 0; // 若 keepUpdatingWhenSuspended == true，保留於 m_scenes 中繼續步進
+#ifndef GIRIGARA_SERVER
     std::unique_ptr<UIContainer> suspendedUI;
+#endif
 };
 
 class GIRIGARA_API SceneManager : public Identifiable {
@@ -255,12 +257,17 @@ public:
             m_sceneStack.push_back(std::move(entry));
 
             enforceMaxStackDepthImmediate();
+#ifndef GIRIGARA_SERVER
             // 必須在 push_back 與 enforceMaxStackDepthImmediate 之後才取得指標，避免 vector 擴容/搬移造成懸空指標
             std::unique_ptr<UIContainer>* suspendUiTarget =
                 (shouldSuspendUI && m_sceneStack.size() >= 2)
                     ? &m_sceneStack[m_sceneStack.size() - 2].suspendedUI
                     : nullptr;
             activateNewPrimaryImmediate(newId, "PrimaryScene", std::move(scenePtr), suspendUiTarget);
+#else
+            (void)shouldSuspendUI;
+            activateNewPrimaryImmediate(newId, "PrimaryScene", std::move(scenePtr), nullptr);
+#endif
         };
 
         enqueueTransitionOrCommit(transitionCfg, std::move(commitAction));
@@ -330,7 +337,9 @@ public:
 private:
     struct InterstitialSceneSlot {
         std::unique_ptr<Scene> scene;
+#ifndef GIRIGARA_SERVER
         std::unique_ptr<UIContainer> cachedUI;
+#endif
         bool active = false;
     };
 
@@ -366,11 +375,21 @@ private:
 
     template<typename T, typename... Args>
     std::function<std::unique_ptr<Scene>()> makeOneShotSceneCreator(Args&&... args) {
-        auto argTuple = std::make_shared<std::tuple<std::decay_t<Args>...>>(std::forward<Args>(args)...);
+        using TupleType = std::tuple<
+            std::conditional_t<
+                std::is_lvalue_reference_v<Args> && !std::is_copy_constructible_v<std::decay_t<Args>>,
+                Args,
+                std::decay_t<Args>
+            >...
+        >;
+        auto argTuple = std::make_shared<TupleType>(std::forward<Args>(args)...);
         return [this, argTuple = std::move(argTuple)]() -> std::unique_ptr<Scene> {
-            return std::apply([this](auto&... captured) {
-                return std::make_unique<T>(m_ctx, *this, std::move(captured)...);
-            }, *argTuple);
+            return [&]<std::size_t... Is>(std::index_sequence<Is...>) {
+                return std::make_unique<T>(
+                    m_ctx, *this,
+                    std::forward<std::tuple_element_t<Is, TupleType>>(std::get<Is>(*argTuple))...
+                );
+            }(std::index_sequence_for<Args...>{});
         };
     }
 

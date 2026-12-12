@@ -43,6 +43,7 @@ namespace {
         jmethodID openBrowser = nullptr;
         jmethodID collectDeviceStatusReport = nullptr;
         jmethodID shareDeviceStatusReport = nullptr;
+        jmethodID inspectAppSignatureInfo = nullptr;
         jmethodID dispatchExtensionCommand = nullptr;
     };
 
@@ -220,6 +221,7 @@ namespace {
         g_jni.openBrowser                   = env->GetMethodID(cls, "openBrowser", "(Ljava/lang/String;)V");
         g_jni.collectDeviceStatusReport     = env->GetMethodID(cls, "collectDeviceStatusReport", "()Ljava/lang/String;");
         g_jni.shareDeviceStatusReport       = env->GetMethodID(cls, "shareDeviceStatusReport", "()V");
+        g_jni.inspectAppSignatureInfo       = env->GetMethodID(cls, "inspectAppSignatureInfo", "()Ljava/lang/String;");
         g_jni.dispatchExtensionCommand      = env->GetMethodID(cls, "dispatchExtensionCommand", "(IILjava/lang/String;Ljava/lang/String;)V");
         clearJniException(env);
         return true;
@@ -1040,6 +1042,16 @@ void AndroidBridge::shareDeviceStatusReport() {
     if (!env || !g_jni.activityGlobalRef || !g_jni.shareDeviceStatusReport) return;
     env->CallVoidMethod(g_jni.activityGlobalRef, g_jni.shareDeviceStatusReport);
     clearJniException(env);
+}
+
+std::string AndroidBridge::inspectAppSignatureInfo() {
+    JNIEnv* env = getThreadJniEnv();
+    if (!env || !g_jni.activityGlobalRef || !g_jni.inspectAppSignatureInfo) return {};
+    auto jRes = static_cast<jstring>(env->CallObjectMethod(g_jni.activityGlobalRef, g_jni.inspectAppSignatureInfo));
+    std::string out = jstringToStdString(env, jRes);
+    if (jRes) env->DeleteLocalRef(jRes);
+    clearJniException(env);
+    return out;
 }
 
 void AndroidBridge::dispatchExtensionCommand(int cmdId, int requestId,

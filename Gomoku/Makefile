@@ -30,7 +30,7 @@ LINUX_BIN_TARGET   = $(LINUX_OUT_DIR)/gomoku
 ENGINE_LINUX_LIB   = $(ENGINE_ROOT)/build/linux/libfanchfe.so
 
 CXX      = g++
-CXXFLAGS = -g -std=c++23 -MMD -MP -fPIC -DGOMOKU_BUILD_SHARED -DGIRIGARA_USE_SHARED \
+CXXFLAGS = -O2 -std=c++23 -MMD -MP -fPIC -DGOMOKU_BUILD_SHARED -DGIRIGARA_USE_SHARED \
            -I./include -I$(ENGINE_ROOT)/include \
            $(shell pkg-config --cflags freetype2 miniz vulkan 2>/dev/null)
 
@@ -97,7 +97,7 @@ else
     MICHELLE_TARGET  = linux
 endif
 ANDROID_LIBCPP_SO    = $(ANDROID_NDK_HOME)/toolchains/llvm/prebuilt/$(ANDROID_HOST_TAG)/sysroot/usr/lib/aarch64-linux-android/libc++_shared.so
-ANDROID_BRIDGE_JAVA  = $(ENGINE_ROOT)/platform/android/GirigaraActivity.java
+ANDROID_BRIDGE_JAVA  = $(wildcard $(ENGINE_ROOT)/platform/android/*.java)
 ANDROID_DIST        ?= sideload
 ifeq ($(ANDROID_DIST),play)
     ANDROID_MANIFEST = android/AndroidManifest.play.xml

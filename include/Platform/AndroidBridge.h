@@ -88,6 +88,7 @@ public:
     void openBrowser(const std::string& url);
     std::string collectDeviceStatusReport();
     void shareDeviceStatusReport();
+    std::string inspectAppSignatureInfo();
     void dispatchExtensionCommand(int cmdId, int requestId,
                                   const std::string& arg1 = {},
                                   const std::string& arg2 = {});

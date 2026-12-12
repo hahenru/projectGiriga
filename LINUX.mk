@@ -18,8 +18,8 @@ PACKAGE_LINUX             = $(LINUX_OUT_DIR)/ProjectGirigara_linux.tar.gz
 
 CXX = g++
 CC  = gcc
-CXXFLAGS = -g -std=c++23 -MMD -MP -fPIC -I./include $(shell pkg-config --cflags freetype2 miniz vulkan 2>/dev/null)
-CFLAGS   = -g -MMD -MP -fPIC -I./include
+CXXFLAGS = -O2 -std=c++23 -MMD -MP -fPIC -I./include $(shell pkg-config --cflags freetype2 miniz vulkan 2>/dev/null)
+CFLAGS   = -O2 -MMD -MP -fPIC -I./include
 
 LINUX_LDFLAGS        = -lglfw -lvulkan -lvk-bootstrap -ldl -lpthread -lasound -lm -lenet $(shell pkg-config --libs freetype2 miniz 2>/dev/null)
 LINUX_SERVER_LDFLAGS = -ldl -lpthread -lm -lenet $(shell pkg-config --libs miniz 2>/dev/null)
